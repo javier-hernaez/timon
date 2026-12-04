@@ -42,11 +42,12 @@ def _fecha(texto: str | None) -> float | None:
 class ClienteDocker:
     def __init__(self, socket: str = "/var/run/docker.sock") -> None:
         self.socket = socket
+        self._api = API
 
     def peticion(self, metodo: str, ruta: str, timeout: float = 15) -> tuple[int, bytes]:
         conexion = ConexionUnix(self.socket, timeout=timeout)
         try:
-            conexion.request(metodo, API + ruta, headers={"Host": "docker"})
+            conexion.request(metodo, self._api + ruta, headers={"Host": "docker"})
             respuesta = conexion.getresponse()
             return respuesta.status, respuesta.read()
         except FileNotFoundError as error:
@@ -95,38 +96,64 @@ class ClienteDocker:
         if estado >= 400 and estado != 304:
             raise ErrorDocker(_mensaje(cuerpo) or f"HTTP {estado}")
 
+    def peticion_version(self, version: str, ruta: str, timeout: float = 15) -> Any:
+        """Como json(), pero con otra versión de la API (para campos que solo dan las nuevas)."""
+        anterior = self._api
+        self._api = f"/v{version}"
+        try:
+            return self.json(ruta, timeout)
+        finally:
+            self._api = anterior
+
     def uso_disco(self) -> dict[str, Any]:
-        datos = self.json("/system/df", timeout=120)
+        """Espacio que ocupa Docker y cuánto se podría liberar.
+
+        Las imágenes comparten capas, así que sumar tamaños no sirve: desde la
+        API 1.52 el propio Docker calcula lo recuperable (lo mismo que enseña
+        `docker system df`). Con un Docker más viejo solo se cuentan las imágenes
+        colgadas, que es lo único que seguro se libera entero.
+        """
+        try:
+            datos = self.peticion_version("1.52", "/system/df", timeout=120)
+        except ErrorDocker:
+            datos = self.json("/system/df", timeout=120)
         imagenes = datos.get("Images") or []
         volumenes = datos.get("Volumes") or []
         cache = datos.get("BuildCache") or []
         contenedores = datos.get("Containers") or []
+        uso = {k: datos.get(k) or {} for k in ("ImageUsage", "ContainerUsage", "VolumeUsage", "BuildCacheUsage")}
 
         def tamano_volumen(v: dict[str, Any]) -> int:
             return max(0, ((v.get("UsageData") or {}).get("Size") or 0))
 
+        colgadas = [i for i in imagenes if (i.get("RepoTags") or ["<none>:<none>"]) == ["<none>:<none>"]
+                    and not i.get("Containers")]
         return {
             "imagenes": {
-                "total": len(imagenes),
-                "bytes": sum(i.get("Size", 0) for i in imagenes),
-                "sin_usar": sum(1 for i in imagenes if not i.get("Containers")),
-                "recuperable": sum(i.get("Size", 0) - max(0, i.get("SharedSize", 0)) for i in imagenes if not i.get("Containers")),
-                "colgadas": sum(1 for i in imagenes if (i.get("RepoTags") or ["<none>:<none>"]) == ["<none>:<none>"]),
+                "total": uso["ImageUsage"].get("TotalCount", len(imagenes)),
+                "bytes": uso["ImageUsage"].get("TotalSize", datos.get("LayersSize", 0)),
+                "sin_usar": (uso["ImageUsage"]["TotalCount"] - uso["ImageUsage"].get("ActiveCount", 0)
+                             if "TotalCount" in uso["ImageUsage"] else sum(1 for i in imagenes if not i.get("Containers"))),
+                "recuperable": uso["ImageUsage"].get(
+                    "Reclaimable", sum(i.get("Size", 0) - max(0, i.get("SharedSize", 0)) for i in colgadas)),
+                "colgadas": len(colgadas),
             },
             "contenedores": {
                 "total": len(contenedores),
-                "bytes": sum(c.get("SizeRw", 0) or 0 for c in contenedores),
-                "recuperable": sum(c.get("SizeRw", 0) or 0 for c in contenedores if c.get("State") != "running"),
+                "bytes": uso["ContainerUsage"].get("TotalSize", sum(c.get("SizeRw", 0) or 0 for c in contenedores)),
+                "recuperable": uso["ContainerUsage"].get(
+                    "Reclaimable", sum(c.get("SizeRw", 0) or 0 for c in contenedores if c.get("State") != "running")),
             },
             "volumenes": {
                 "total": len(volumenes),
-                "bytes": sum(tamano_volumen(v) for v in volumenes),
+                "bytes": uso["VolumeUsage"].get("TotalSize", sum(tamano_volumen(v) for v in volumenes)),
                 "sin_usar": sum(1 for v in volumenes if (v.get("UsageData") or {}).get("RefCount") == 0),
-                "recuperable": sum(tamano_volumen(v) for v in volumenes if (v.get("UsageData") or {}).get("RefCount") == 0),
+                "recuperable": uso["VolumeUsage"].get(
+                    "Reclaimable", sum(tamano_volumen(v) for v in volumenes if (v.get("UsageData") or {}).get("RefCount") == 0)),
             },
             "cache": {
-                "bytes": sum(c.get("Size", 0) for c in cache),
-                "recuperable": sum(c.get("Size", 0) for c in cache if not c.get("InUse")),
+                "bytes": uso["BuildCacheUsage"].get("TotalSize", sum(c.get("Size", 0) for c in cache)),
+                "recuperable": sum(c.get("Size", 0) for c in cache if not c.get("InUse") and not c.get("Shared")),
             },
         }
 

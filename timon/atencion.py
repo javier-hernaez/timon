@@ -273,7 +273,7 @@ def _servidor(ctx: Contexto) -> list[dict[str, Any]]:
             apagado = actual.get("apagado") or 0
             fin_anterior = actual["inicio"] - apagado
             if apagado < 180:
-                detalle = (f"Se cortó {fecha_corta(fin_anterior, ctx.ahora)} y volvió a arrancar solo "
+                detalle = (f"Se cortó {fecha_corta(fin_anterior, ctx.ahora)} y arrancó de nuevo "
                            f"{duracion(apagado)} después. Mira si alguna app se quedó a medias.")
             else:
                 detalle = (f"Se cortó {fecha_corta(fin_anterior, ctx.ahora)} y estuvo apagado {duracion(apagado)}. "
@@ -286,11 +286,14 @@ def _servidor(ctx: Contexto) -> list[dict[str, Any]]:
     if disco_docker:
         recuperable = (disco_docker["imagenes"]["recuperable"] + disco_docker["cache"]["recuperable"]
                        + disco_docker["contenedores"]["recuperable"])
-        if recuperable > 5 * 1024**3:
+        uso_disco = max((d["uso"] for d in datos["discos"]), default=0)
+        # Con el disco holgado, unos GB de imágenes guardadas no son un problema.
+        if recuperable > 30 * 1024**3 or (recuperable > 5 * 1024**3 and uso_disco >= 60):
             avisos.append(_aviso(
                 "docker:espacio", "info", "docker", f"Docker puede liberar {_bytes(recuperable)}",
-                detalle=f"{n(disco_docker['imagenes']['sin_usar'], 'imagen', 'imágenes')} sin usar y "
-                f"{_bytes(disco_docker['cache']['recuperable'])} de caché de compilación.",
+                detalle=f"{n(disco_docker['imagenes']['sin_usar'], 'imagen', 'imágenes')} sin usar por ningún contenedor "
+                f"y {_bytes(disco_docker['cache']['recuperable'])} de caché de compilación. Ojo: algunas son "
+                "herramientas que solo se usan de vez en cuando.",
                 huella=str(round(recuperable / 1024**3)), acciones=[{"tipo": "ir", "vista": "servidor", "etiqueta": "Ver espacio"}]))
     return avisos
 
