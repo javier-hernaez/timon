@@ -1,0 +1,17 @@
+{
+  "name": "Timón",
+  "short_name": "Timón",
+  "description": "Tus apps, tu código y tu servidor en un solo sitio.",
+  "lang": "es",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#edf1f2",
+  "theme_color": "#0e2a3b",
+  "icons": [
+    { "src": "/estaticos/iconos/icono.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/estaticos/iconos/icono-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/estaticos/iconos/icono-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/estaticos/iconos/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

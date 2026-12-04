@@ -1,0 +1,316 @@
+"""Contenedores de Docker hablando directamente con la API por el socket.
+
+Además del estado de cada contenedor sabe:
+- si el docker-compose.yml ha cambiado y no se ha aplicado (Watchtower recrea
+  los contenedores con la configuración antigua),
+- qué commit lleva la imagen desplegada (etiqueta org.opencontainers.image.revision),
+- cuánto espacio se puede recuperar.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote, urlencode
+
+from ..util import ConexionUnix, OrdenFallida, ejecutar
+from . import Fuente
+
+API = "/v1.44"
+_NOMBRE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+
+
+class ErrorDocker(RuntimeError):
+    pass
+
+
+def _fecha(texto: str | None) -> float | None:
+    if not texto or texto.startswith("0001-"):
+        return None
+    texto = re.sub(r"\.(\d{6})\d*", r".\1", texto.replace("Z", "+00:00"))
+    try:
+        return datetime.fromisoformat(texto).timestamp()
+    except ValueError:
+        return None
+
+
+class ClienteDocker:
+    def __init__(self, socket: str = "/var/run/docker.sock") -> None:
+        self.socket = socket
+
+    def peticion(self, metodo: str, ruta: str, timeout: float = 15) -> tuple[int, bytes]:
+        conexion = ConexionUnix(self.socket, timeout=timeout)
+        try:
+            conexion.request(metodo, API + ruta, headers={"Host": "docker"})
+            respuesta = conexion.getresponse()
+            return respuesta.status, respuesta.read()
+        except FileNotFoundError as error:
+            raise ErrorDocker("Docker no está arrancado (no existe el socket)") from error
+        except PermissionError as error:
+            raise ErrorDocker("sin permiso para hablar con Docker (¿usuario en el grupo docker?)") from error
+        except (ConnectionError, OSError) as error:
+            raise ErrorDocker(f"Docker no responde: {error}") from error
+        finally:
+            conexion.close()
+
+    def json(self, ruta: str, timeout: float = 15) -> Any:
+        estado, cuerpo = self.peticion("GET", ruta, timeout)
+        if estado >= 400:
+            raise ErrorDocker(_mensaje(cuerpo) or f"HTTP {estado}")
+        return json.loads(cuerpo)
+
+    def contenedores(self) -> list[dict[str, Any]]:
+        lista = self.json("/containers/json?all=1")
+        resultado = []
+        for resumen in lista:
+            try:
+                detalle = self.json(f"/containers/{resumen['Id']}/json")
+            except ErrorDocker:
+                continue
+            resultado.append(_contenedor(resumen, detalle))
+        resultado.sort(key=lambda c: (c["proyecto"] or "~", c["nombre"]))
+        return resultado
+
+    def registros(self, nombre: str, lineas: int = 300) -> list[dict[str, Any]]:
+        parametros = urlencode({"stdout": 1, "stderr": 1, "tail": max(1, min(lineas, 2000)), "timestamps": 1})
+        estado, cuerpo = self.peticion("GET", f"/containers/{quote(nombre)}/logs?{parametros}", timeout=20)
+        if estado >= 400:
+            raise ErrorDocker(_mensaje(cuerpo) or f"HTTP {estado}")
+        return _registros(cuerpo)
+
+    def accion(self, nombre: str, accion: str) -> None:
+        rutas = {
+            "reiniciar": ("POST", f"/containers/{quote(nombre)}/restart?t=10"),
+            "arrancar": ("POST", f"/containers/{quote(nombre)}/start"),
+            "parar": ("POST", f"/containers/{quote(nombre)}/stop?t=10"),
+            "eliminar": ("DELETE", f"/containers/{quote(nombre)}"),
+        }
+        metodo, ruta = rutas[accion]
+        estado, cuerpo = self.peticion(metodo, ruta, timeout=60)
+        if estado >= 400 and estado != 304:
+            raise ErrorDocker(_mensaje(cuerpo) or f"HTTP {estado}")
+
+    def uso_disco(self) -> dict[str, Any]:
+        datos = self.json("/system/df", timeout=120)
+        imagenes = datos.get("Images") or []
+        volumenes = datos.get("Volumes") or []
+        cache = datos.get("BuildCache") or []
+        contenedores = datos.get("Containers") or []
+
+        def tamano_volumen(v: dict[str, Any]) -> int:
+            return max(0, ((v.get("UsageData") or {}).get("Size") or 0))
+
+        return {
+            "imagenes": {
+                "total": len(imagenes),
+                "bytes": sum(i.get("Size", 0) for i in imagenes),
+                "sin_usar": sum(1 for i in imagenes if not i.get("Containers")),
+                "recuperable": sum(i.get("Size", 0) - max(0, i.get("SharedSize", 0)) for i in imagenes if not i.get("Containers")),
+                "colgadas": sum(1 for i in imagenes if (i.get("RepoTags") or ["<none>:<none>"]) == ["<none>:<none>"]),
+            },
+            "contenedores": {
+                "total": len(contenedores),
+                "bytes": sum(c.get("SizeRw", 0) or 0 for c in contenedores),
+                "recuperable": sum(c.get("SizeRw", 0) or 0 for c in contenedores if c.get("State") != "running"),
+            },
+            "volumenes": {
+                "total": len(volumenes),
+                "bytes": sum(tamano_volumen(v) for v in volumenes),
+                "sin_usar": sum(1 for v in volumenes if (v.get("UsageData") or {}).get("RefCount") == 0),
+                "recuperable": sum(tamano_volumen(v) for v in volumenes if (v.get("UsageData") or {}).get("RefCount") == 0),
+            },
+            "cache": {
+                "bytes": sum(c.get("Size", 0) for c in cache),
+                "recuperable": sum(c.get("Size", 0) for c in cache if not c.get("InUse")),
+            },
+        }
+
+    def escuchar(self, aviso: Callable[[dict[str, Any]], None], parar: threading.Event) -> None:
+        """Sigue el flujo /events y llama a `aviso` por cada evento de contenedor.
+
+        Si Docker se reinicia o el socket desaparece, vuelve a intentarlo.
+        """
+        filtros = quote(json.dumps({"type": ["container"]}))
+        while not parar.is_set():
+            conexion = ConexionUnix(self.socket, timeout=None)  # type: ignore[arg-type]
+            try:
+                conexion.request("GET", f"{API}/events?filters={filtros}", headers={"Host": "docker"})
+                respuesta = conexion.getresponse()
+                while not parar.is_set():
+                    linea = respuesta.readline()
+                    if not linea:
+                        break
+                    try:
+                        aviso(json.loads(linea))
+                    except (ValueError, KeyError):
+                        continue
+            except OSError:
+                pass
+            finally:
+                conexion.close()
+            parar.wait(10)
+
+
+def _mensaje(cuerpo: bytes) -> str | None:
+    try:
+        return json.loads(cuerpo).get("message")
+    except (ValueError, AttributeError):
+        return None
+
+
+def _registros(cuerpo: bytes) -> list[dict[str, Any]]:
+    """Separa el flujo multiplexado de Docker (cabecera de 8 bytes por trozo)."""
+    lineas: list[dict[str, Any]] = []
+
+    def anadir(flujo: str, texto: str) -> None:
+        for linea in texto.splitlines():
+            momento, _, mensaje = linea.partition(" ")
+            lineas.append({"ts": _fecha(momento), "flujo": flujo, "texto": mensaje})
+
+    if len(cuerpo) >= 8 and cuerpo[0] in (0, 1, 2) and cuerpo[1:4] == b"\0\0\0":
+        posicion = 0
+        while posicion + 8 <= len(cuerpo):
+            tipo = cuerpo[posicion]
+            tamano = int.from_bytes(cuerpo[posicion + 4 : posicion + 8], "big")
+            trozo = cuerpo[posicion + 8 : posicion + 8 + tamano]
+            anadir("error" if tipo == 2 else "salida", trozo.decode("utf-8", "replace"))
+            posicion += 8 + tamano
+    else:
+        anadir("salida", cuerpo.decode("utf-8", "replace"))
+    return lineas
+
+
+def _contenedor(resumen: dict[str, Any], detalle: dict[str, Any]) -> dict[str, Any]:
+    etiquetas = resumen.get("Labels") or {}
+    estado = detalle.get("State") or {}
+    salud = (estado.get("Health") or {}).get("Status")
+    ultimo_chequeo = ((estado.get("Health") or {}).get("Log") or [{}])[-1]
+    puertos = []
+    for puerto in resumen.get("Ports") or []:
+        if puerto.get("PublicPort"):
+            puertos.append({
+                "ip": puerto.get("IP") or "0.0.0.0",
+                "publico": puerto["PublicPort"],
+                "privado": puerto.get("PrivatePort"),
+                "protocolo": puerto.get("Type", "tcp"),
+            })
+    # Docker publica cada puerto en IPv4 e IPv6: nos quedamos con uno.
+    vistos, unicos = set(), []
+    for puerto in puertos:
+        clave = (puerto["publico"], puerto["protocolo"], puerto["ip"] in ("0.0.0.0", "::"))
+        if clave not in vistos:
+            vistos.add(clave)
+            unicos.append(puerto)
+    nombre = (resumen.get("Names") or ["/?"])[0].lstrip("/")
+    return {
+        "id": resumen["Id"][:12],
+        "nombre": nombre,
+        "imagen": resumen.get("Image"),
+        "imagen_id": (detalle.get("Image") or "")[7:19],
+        "estado": estado.get("Status") or resumen.get("State"),
+        "salud": salud,
+        "salud_detalle": (ultimo_chequeo.get("Output") or "").strip()[-300:] if salud == "unhealthy" else None,
+        "codigo_salida": estado.get("ExitCode"),
+        "oom": bool(estado.get("OOMKilled")),
+        "error": estado.get("Error") or None,
+        "iniciado": _fecha(estado.get("StartedAt")),
+        "terminado": _fecha(estado.get("FinishedAt")),
+        "creado": resumen.get("Created"),
+        "reinicios": detalle.get("RestartCount", 0),
+        "politica": ((detalle.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name") or "no",
+        "proyecto": etiquetas.get("com.docker.compose.project"),
+        "servicio": etiquetas.get("com.docker.compose.service"),
+        "carpeta": etiquetas.get("com.docker.compose.project.working_dir"),
+        "ficheros_compose": [f for f in (etiquetas.get("com.docker.compose.project.config_files") or "").split(",") if f],
+        "hash_compose": etiquetas.get("com.docker.compose.config-hash"),
+        "revision": etiquetas.get("org.opencontainers.image.revision"),
+        "fuente": etiquetas.get("org.opencontainers.image.source"),
+        "titulo": etiquetas.get("org.opencontainers.image.title"),
+        "watchtower": etiquetas.get("com.centurylinklabs.watchtower.enable") == "true",
+        "una_vez": etiquetas.get("com.docker.compose.oneoff") == "True",
+        "puertos": unicos,
+    }
+
+
+def nombre_valido(nombre: str) -> bool:
+    return bool(_NOMBRE.match(nombre or ""))
+
+
+def hashes_compose(carpeta: str, ficheros: list[str], proyecto: str) -> dict[str, str]:
+    """Hash de la configuración actual de cada servicio, como lo calcula Compose."""
+    orden = ["docker", "compose", "--project-directory", carpeta, "-p", proyecto]
+    for fichero in ficheros:
+        orden += ["-f", fichero]
+    salida = ejecutar([*orden, "config", "--hash", "*"], cwd=carpeta, timeout=30)
+    hashes = {}
+    for linea in salida.splitlines():
+        partes = linea.split()
+        if len(partes) == 2:
+            hashes[partes[0]] = partes[1]
+    return hashes
+
+
+class FuenteDocker(Fuente):
+    nombre = "docker"
+    intervalo = 20.0
+
+    def __init__(self, cliente: ClienteDocker) -> None:
+        self.cliente = cliente
+
+    def recoger(self) -> dict[str, Any]:
+        return {"contenedores": self.cliente.contenedores()}
+
+
+class FuenteCompose(Fuente):
+    """Compara la configuración de cada proyecto de Compose con la de sus contenedores."""
+
+    nombre = "compose"
+    intervalo = 600.0
+
+    def __init__(self, cliente: ClienteDocker) -> None:
+        self.cliente = cliente
+
+    def recoger(self) -> dict[str, Any]:
+        proyectos: dict[str, dict[str, Any]] = {}
+        for contenedor in self.cliente.contenedores():
+            if not contenedor["proyecto"] or contenedor["una_vez"] or not contenedor["carpeta"]:
+                continue
+            proyecto = proyectos.setdefault(contenedor["proyecto"], {
+                "carpeta": contenedor["carpeta"],
+                "ficheros": contenedor["ficheros_compose"],
+                "contenedores": [],
+            })
+            proyecto["contenedores"].append(contenedor)
+
+        resultado = {}
+        for nombre, proyecto in proyectos.items():
+            entrada: dict[str, Any] = {"carpeta": proyecto["carpeta"], "desfasados": [], "error": None}
+            if not all(Path(f).exists() for f in proyecto["ficheros"]):
+                entrada["error"] = "el docker-compose.yml ya no está donde se lanzó"
+            else:
+                try:
+                    hashes = hashes_compose(proyecto["carpeta"], proyecto["ficheros"], nombre)
+                    for contenedor in proyecto["contenedores"]:
+                        actual = hashes.get(contenedor["servicio"] or "")
+                        if actual and contenedor["hash_compose"] and actual != contenedor["hash_compose"]:
+                            entrada["desfasados"].append(contenedor["nombre"])
+                except OrdenFallida as error:
+                    entrada["error"] = str(error)
+            resultado[nombre] = entrada
+        return {"proyectos": resultado}
+
+
+class FuenteDiscoDocker(Fuente):
+    nombre = "docker_disco"
+    intervalo = 1800.0
+
+    def __init__(self, cliente: ClienteDocker) -> None:
+        self.cliente = cliente
+
+    def recoger(self) -> dict[str, Any]:
+        return self.cliente.uso_disco()
