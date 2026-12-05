@@ -14,16 +14,23 @@ export const estado = {
   reloj: Date.now(),
 };
 
+let version = 0;
+
 export function cambiar(parcial) {
   Object.assign(estado, parcial);
+  version++;
   for (const oyente of oyentes) oyente();
 }
 
 export function useEstado() {
   const [, forzar] = useState(0);
+  const vista = version;
   useEffect(() => {
     const oyente = () => forzar((n) => n + 1);
     oyentes.add(oyente);
+    // El efecto llega después de pintar: si el estado cambió entre medias (p. ej. la respuesta de
+    // /api/sesion al arrancar), ese aviso se perdió y hay que volver a pintar.
+    if (version !== vista) oyente();
     return () => oyentes.delete(oyente);
   }, []);
   return estado;
