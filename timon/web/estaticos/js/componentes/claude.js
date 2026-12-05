@@ -9,6 +9,49 @@ export const MODOS = [
   { id: "mirar", texto: "Solo mirar", nota: "Investiga y te explica la causa y cómo lo arreglaría, sin tocar nada." },
 ];
 
+// La clave aparte de Claude: sin ella (o con los encargos bloqueados) no se puede encargar nada.
+export function puedeEncargar(claude) {
+  return Boolean(claude?.clave) && !claude?.bloqueado && claude?.aqui !== false;
+}
+
+export function AvisoClaveClaude({ claude }) {
+  if (!claude) return null;
+  if (!claude.clave) {
+    return html`<p class="dialogo__alerta">Para encargar trabajos a Claude hace falta su propia clave, distinta de la del panel.
+      Créala en la terminal del equipo: <code>python3 -m timon clave-claude --generar</code></p>`;
+  }
+  if (claude.bloqueado === "permanente") {
+    return html`<p class="dialogo__alerta">Los encargos están bloqueados por demasiados intentos con una clave mala.
+      Para desbloquearlos, pon una clave nueva en la terminal: <code>python3 -m timon clave-claude</code></p>`;
+  }
+  if (claude.bloqueado) {
+    return html`<p class="dialogo__alerta">Demasiados intentos con la clave de Claude: prueba otra vez dentro de
+      ${Math.max(1, Math.round(claude.bloqueado / 60))} min.</p>`;
+  }
+  return null;
+}
+
+// Pide la clave de Claude salvo que esta sesión la haya escrito hace poco.
+export function CampoClaveClaude({ claude, valor, setValor }) {
+  if (!puedeEncargar(claude) || claude.desbloqueo > 0) return null;
+  return html`<label class="pila" style=${{ gap: "6px" }}>
+    <strong>Clave de Claude</strong>
+    <input type="text" name="usuario" autocomplete="username" value="claude" hidden readonly aria-hidden="true" tabindex="-1" />
+    <input class="entrada" type="password" name="clave-claude" autocomplete="current-password" required maxlength="1024"
+      value=${valor} onInput=${(e) => setValor(e.target.value)} aria-describedby="nota-clave-claude" />
+    <span id="nota-clave-claude" class="texto-2">Es la clave aparte que se creó en la terminal. Si te equivocas, se cierra la sesión.</span>
+  </label>`;
+}
+
+// Tras pedir algo a Claude (salga bien o mal) se recarga el estado: desbloqueo, bloqueos, cola.
+export async function trasEncargar(promesa) {
+  try {
+    return await promesa;
+  } finally {
+    cargarClaude().catch(() => {});
+  }
+}
+
 export function claudeDisponible() {
   const { claude } = useEstado();
   return Boolean(claude?.disponible);
@@ -41,20 +84,22 @@ export function DialogoClaude() {
   const { pedirClaude: objetivo, claude } = useEstado();
   const [texto, setTexto] = useState("");
   const [modo, setModo] = useState("arreglar");
+  const [clave, setClave] = useState("");
   const [ocupado, lanzar] = useAccion();
   if (!objetivo) return null;
   const app = appPorId(objetivo.app);
-  const cerrar = () => { cambiar({ pedirClaude: null }); setTexto(""); setModo("arreglar"); };
+  const cerrar = () => { cambiar({ pedirClaude: null }); setTexto(""); setModo("arreglar"); setClave(""); };
   const sinContexto = !objetivo.aviso;
   const enviar = (e) => {
     e.preventDefault();
+    if (!puedeEncargar(claude)) return;
     lanzar("enviar", async () => {
-      const encargo = await api("/api/claude", {
+      const encargo = await trasEncargar(api("/api/claude", {
         metodo: "POST",
-        cuerpo: { texto: texto.trim(), modo, aviso: objetivo.aviso, app: objetivo.aviso ? undefined : objetivo.app, repo: objetivo.repo },
-      });
+        cuerpo: { texto: texto.trim(), modo, aviso: objetivo.aviso, app: objetivo.aviso ? undefined : objetivo.app, repo: objetivo.repo,
+                  clave_claude: clave || undefined },
+      }));
       cerrar();
-      cargarClaude().catch(() => {});
       ir(`/claude/${encargo.id}`);
       return encargo;
     }, { exito: claude?.trabajando ? "Encargo en cola: Claude está con otro." : "Encargo enviado a Claude." });
@@ -76,10 +121,12 @@ export function DialogoClaude() {
           onKeyDown=${(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) enviar(e); }}></textarea>
       </label>
       <${SelectorModo} modo=${modo} setModo=${setModo} />
+      <${CampoClaveClaude} claude=${claude} valor=${clave} setValor=${setClave} />
+      <${AvisoClaveClaude} claude=${claude} />
       ${claude && claude.aqui === false && html`<p class="dialogo__alerta">Estás entrando desde Internet: por seguridad, los encargos solo se aceptan desde casa o por Tailscale.</p>`}
       <div class="dialogo__botones" style=${{ marginTop: "4px" }}>
         <button type="button" class="boton boton--plano" onClick=${cerrar}>Cancelar</button>
-        <${BotonAccion} tipo="submit" clase="boton--primario" icono="claude" ocupado=${ocupado === "enviar"}>${modo === "mirar" ? "Que lo mire" : "Que lo arregle"}<//>
+        <${BotonAccion} tipo="submit" clase="boton--primario" icono="claude" ocupado=${ocupado === "enviar"} deshabilitado=${!puedeEncargar(claude)}>${modo === "mirar" ? "Que lo mire" : "Que lo arregle"}<//>
       </div>
     </form>
   <//>`;

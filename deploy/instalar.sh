@@ -25,7 +25,13 @@ ExecStart=$python -m timon
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
+# Endurecimiento que admite un servicio de usuario sin romper Docker, git ni los
+# encargos a Claude (que heredan estas restricciones).
 NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
 
 [Install]
 WantedBy=default.target
@@ -40,6 +46,9 @@ echo "Timón instalado y en marcha."
 echo "Panel:   http://127.0.0.1:8040/   (registro: journalctl --user -u timon -f)"
 if [ ! -f "${XDG_DATA_HOME:-$HOME/.local/share}/timon/clave" ]; then
     echo "Falta la clave: python3 -m timon clave (o créala desde la web abierta en este equipo)."
+fi
+if [ ! -f "${XDG_DATA_HOME:-$HOME/.local/share}/timon/clave-claude" ]; then
+    echo "Para encargar trabajos a Claude desde la web: python3 -m timon clave-claude --generar"
 fi
 if ! loginctl show-user "$(id -un)" -p Linger 2>/dev/null | grep -q '=yes'; then
     echo "Para que arranque sin iniciar sesión: sudo loginctl enable-linger $(id -un)"

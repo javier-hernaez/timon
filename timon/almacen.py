@@ -105,6 +105,16 @@ ESQUEMA = [
     );
     CREATE INDEX encargo_pasos_encargo ON encargo_pasos (encargo, id);
     """,
+    # 3: clave propia para los encargos a Claude y sesiones con más datos
+    """
+    ALTER TABLE sesiones ADD COLUMN ip TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sesiones ADD COLUMN usada INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sesiones ADD COLUMN claude_hasta INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE intentos_claude (
+        ip  TEXT NOT NULL,
+        ts  INTEGER NOT NULL
+    );
+    """,
 ]
 
 DIAS_BITACORA = 120

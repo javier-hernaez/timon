@@ -1,10 +1,16 @@
-"""Clave de acceso, sesiones y freno a los intentos de entrada.
+"""Claves, sesiones y freno a los intentos.
 
-- La clave se guarda con scrypt en un fichero legible solo por el usuario.
-- Las sesiones son un token aleatorio en una cookie HttpOnly; en la base de
-  datos solo queda su SHA-256, así que copiar la base no da acceso.
-- Tras 5 fallos desde una misma IP en 15 minutos no se aceptan más intentos
-  durante ese rato, y hay un tope global por si cambian de IP.
+- Las claves se guardan con scrypt en ficheros legibles solo por el usuario; si
+  el fichero es de otro usuario no se usa, y si tiene permisos abiertos se cierran.
+- Las sesiones son un token aleatorio en una cookie HttpOnly; en la base de datos
+  solo queda su SHA-256, así que copiar la base no da acceso. Caducan tras 7 días
+  sin usarse y, en cualquier caso, a los 30.
+- Tras 5 fallos desde una misma IP en 15 minutos no se aceptan más intentos de
+  entrada durante ese rato, y hay un tope global por si cambian de IP.
+- Los encargos a Claude piden además otra clave, que solo se crea en la terminal
+  (python3 -m timon clave-claude). Cada fallo cierra la sesión que lo intentó;
+  3 fallos en una hora bloquean los encargos una hora y 5 en un día los bloquean
+  hasta que se vuelva a poner la clave en la terminal.
 """
 
 from __future__ import annotations
@@ -12,19 +18,34 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
+import math
+import os
+import re
 import secrets
 import time
 from pathlib import Path
 
 from .almacen import Almacen
 
+log = logging.getLogger("timon.seguridad")
+
 DURACION_SESION = 30 * 86400
+INACTIVIDAD_SESION = 7 * 86400
 VENTANA_INTENTOS = 15 * 60
 MAX_INTENTOS_IP = 5
 MAX_INTENTOS_GLOBAL = 30
-_N, _R, _P = 2**15, 8, 1
+FALLOS_CLAUDE_HORA = 3
+FALLOS_CLAUDE_DIA = 5
+_N, _R, _P = 2**16, 8, 1
+
+MINIMO_PANEL = {"largo": 16, "distintos": 8, "bits": 70}
+MINIMO_CLAUDE = {"largo": 20, "distintos": 12, "bits": 100}
+_PROHIBIDAS = ("password", "contraseña", "contrasena", "qwerty", "asdfgh", "123456", "timon", "timón", "claude", "admin")
+_SIN_AMBIGUOS = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
+# ------------------------------------------------------------------ claves
 def _scrypt(clave: str, sal: bytes, n: int = _N, r: int = _R, p: int = _P) -> bytes:
     return hashlib.scrypt(clave.encode("utf-8"), salt=sal, n=n, r=r, p=p, maxmem=128 * 1024 * 1024, dklen=32)
 
@@ -40,7 +61,7 @@ def cifrar_clave(clave: str) -> str:
 def comprobar_clave(clave: str, guardada: str) -> bool:
     try:
         tipo, n, r, p, sal, resumen = guardada.strip().split("$")
-        if tipo != "scrypt":
+        if tipo != "scrypt" or int(n) > 2**20 or int(r) > 32 or int(p) > 16:
             return False
         calculado = _scrypt(clave, base64.b64decode(sal), int(n), int(r), int(p))
         return hmac.compare_digest(calculado, base64.b64decode(resumen))
@@ -49,21 +70,90 @@ def comprobar_clave(clave: str, guardada: str) -> bool:
 
 
 def guardar_clave(ruta: Path, clave: str) -> None:
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    temporal = ruta.with_suffix(".tmp")
-    temporal.write_text(cifrar_clave(clave) + "\n", encoding="utf-8")
+    ruta.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporal = ruta.with_name(ruta.name + ".tmp")
+    descriptor = os.open(temporal, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
+        fichero.write(cifrar_clave(clave) + "\n")
     temporal.chmod(0o600)
     temporal.replace(ruta)
 
 
 def leer_clave(ruta: Path) -> str | None:
+    """La clave guardada, o None si no hay o el fichero no es de fiar (de otro usuario)."""
     try:
-        return ruta.read_text(encoding="utf-8").strip() or None
+        estado = ruta.stat()
     except FileNotFoundError:
         return None
+    if estado.st_uid != os.getuid():
+        log.error("%s no es de este usuario: no lo uso", ruta)
+        return None
+    if estado.st_mode & 0o077:
+        log.warning("%s tenía permisos abiertos (%o): los cierro", ruta, estado.st_mode & 0o777)
+        ruta.chmod(0o600)
+    return ruta.read_text(encoding="utf-8").strip() or None
 
 
-def _huella(token: str) -> str:
+def bits_estimados(clave: str) -> float:
+    """Estimación prudente de la entropía: tamaño del alfabeto usado por la longitud efectiva."""
+    alfabeto = 0
+    if re.search(r"[a-z]", clave):
+        alfabeto += 26
+    if re.search(r"[A-Z]", clave):
+        alfabeto += 26
+    if re.search(r"[0-9]", clave):
+        alfabeto += 10
+    if re.search(r"[ -/:-@\[-`{-~]", clave):
+        alfabeto += 33
+    if re.search(r"[^\x00-\x7f]", clave):
+        alfabeto += 20
+    # Las repeticiones (aaaa) y las secuencias (abcd, 4321) apenas suman.
+    efectiva = re.sub(r"(.)\1{2,}", r"\1\1", clave)
+    efectiva = len(efectiva) - _largo_secuencias(efectiva)
+    return max(efectiva, 0) * math.log2(max(alfabeto, 1))
+
+
+def _largo_secuencias(texto: str) -> int:
+    sobrantes = 0
+    racha = 1
+    for anterior, actual in zip(texto, texto[1:]):
+        if abs(ord(actual) - ord(anterior)) == 1:
+            racha += 1
+            if racha > 2:
+                sobrantes += 1
+        else:
+            racha = 1
+    return sobrantes
+
+
+def problemas_clave(clave: str, minimo: dict[str, int]) -> list[str]:
+    """Por qué una clave no vale (lista vacía si vale)."""
+    problemas = []
+    if len(clave) < minimo["largo"]:
+        problemas.append(f"tiene que tener al menos {minimo['largo']} caracteres")
+    if len(set(clave)) < minimo["distintos"]:
+        problemas.append(f"necesita al menos {minimo['distintos']} caracteres distintos")
+    if clave != clave.strip():
+        problemas.append("no puede empezar ni terminar con espacios")
+    minusculas = clave.lower()
+    prohibida = next((p for p in _PROHIBIDAS if p in minusculas), None)
+    if prohibida:
+        problemas.append(f"no puede contener «{prohibida}»")
+    if not problemas and bits_estimados(clave) < minimo["bits"]:
+        problemas.append("es demasiado predecible: alárgala o mezcla mayúsculas, números y símbolos")
+    return problemas
+
+
+def generar_clave(grupos: int = 6) -> str:
+    """Clave aleatoria fácil de copiar: grupos de 5 caracteres sin letras ambiguas (unos 170 bits)."""
+    while True:
+        clave = "-".join("".join(secrets.choice(_SIN_AMBIGUOS) for _ in range(5)) for _ in range(grupos))
+        if not problemas_clave(clave, MINIMO_CLAUDE):
+            return clave
+
+
+# ---------------------------------------------------------------- sesiones
+def huella(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -71,32 +161,39 @@ class Sesiones:
     def __init__(self, almacen: Almacen) -> None:
         self.almacen = almacen
 
-    def crear(self, agente: str = "") -> str:
+    def crear(self, agente: str = "", ip: str = "") -> str:
         token = secrets.token_urlsafe(32)
         ahora = int(time.time())
         self.almacen.ejecutar(
-            "INSERT INTO sesiones (huella, creada, caduca, agente) VALUES (?, ?, ?, ?)",
-            (_huella(token), ahora, ahora + DURACION_SESION, agente[:200]),
+            "INSERT INTO sesiones (huella, creada, caduca, agente, ip, usada) VALUES (?, ?, ?, ?, ?, ?)",
+            (huella(token), ahora, ahora + INACTIVIDAD_SESION, agente[:200], ip[:64], ahora),
         )
+        self.almacen.ejecutar("DELETE FROM sesiones WHERE caduca < ?", (ahora,))
         return token
 
     def valida(self, token: str | None) -> bool:
         if not token or len(token) > 100:
             return False
         ahora = int(time.time())
-        fila = self.almacen.uno("SELECT caduca FROM sesiones WHERE huella = ?", (_huella(token),))
-        if not fila or fila["caduca"] < ahora:
+        fila = self.almacen.uno("SELECT creada, caduca FROM sesiones WHERE huella = ?", (huella(token),))
+        if not fila or fila["caduca"] < ahora or fila["creada"] + DURACION_SESION < ahora:
             return False
-        # Sesión deslizante: se renueva como mucho una vez al día.
-        if fila["caduca"] - ahora < DURACION_SESION - 86400:
-            self.almacen.ejecutar(
-                "UPDATE sesiones SET caduca = ? WHERE huella = ?", (ahora + DURACION_SESION, _huella(token))
-            )
+        # Caduca tras INACTIVIDAD_SESION sin usarse y nunca pasa de DURACION_SESION; se renueva como mucho cada hora.
+        objetivo = min(fila["creada"] + DURACION_SESION, ahora + INACTIVIDAD_SESION)
+        if abs(objetivo - fila["caduca"]) > 3600:
+            self.almacen.ejecutar("UPDATE sesiones SET caduca = ?, usada = ? WHERE huella = ?", (objetivo, ahora, huella(token)))
         return True
 
     def cerrar(self, token: str | None) -> None:
         if token:
-            self.almacen.ejecutar("DELETE FROM sesiones WHERE huella = ?", (_huella(token),))
+            self.almacen.ejecutar("DELETE FROM sesiones WHERE huella = ?", (huella(token),))
+
+    def cerrar_todas(self) -> int:
+        return self.almacen.ejecutar("DELETE FROM sesiones")
+
+    def lista(self) -> list[dict[str, object]]:
+        return self.almacen.consulta(
+            "SELECT creada, caduca, usada, agente, ip FROM sesiones WHERE caduca >= ? ORDER BY usada DESC", (int(time.time()),))
 
 
 class Limitador:
@@ -118,6 +215,82 @@ class Limitador:
 
     def fallo(self, ip: str) -> None:
         self.almacen.ejecutar("INSERT INTO intentos (ip, ts) VALUES (?, ?)", (ip, int(time.time())))
+        self.almacen.ejecutar("DELETE FROM intentos WHERE ts < ?", (int(time.time()) - 86400,))
 
     def exito(self, ip: str) -> None:
         self.almacen.ejecutar("DELETE FROM intentos WHERE ip = ?", (ip,))
+
+
+# ------------------------------------------------------- guarda de Claude
+class ErrorGuardia(Exception):
+    def __init__(self, estado: int, mensaje: str, cerrar_sesion: bool = False) -> None:
+        super().__init__(mensaje)
+        self.estado = estado
+        self.mensaje = mensaje
+        self.cerrar_sesion = cerrar_sesion
+
+
+class GuardiaClaude:
+    """La clave aparte que hace falta para encargar trabajo a Claude."""
+
+    def __init__(self, almacen: Almacen, fichero: Path) -> None:
+        self.almacen = almacen
+        self.fichero = fichero
+
+    def configurada(self) -> bool:
+        return leer_clave(self.fichero) is not None
+
+    def bloqueo(self) -> tuple[bool, int]:
+        """(bloqueado hasta poner otra clave, segundos de bloqueo temporal)."""
+        ahora = int(time.time())
+        del_dia = self.almacen.consulta("SELECT ts FROM intentos_claude WHERE ts >= ? ORDER BY ts", (ahora - 86400,))
+        if len(del_dia) >= FALLOS_CLAUDE_DIA:
+            return True, 0
+        de_la_hora = [f["ts"] for f in del_dia if f["ts"] >= ahora - 3600]
+        if len(de_la_hora) >= FALLOS_CLAUDE_HORA:
+            return False, max(1, de_la_hora[-FALLOS_CLAUDE_HORA] + 3600 - ahora)
+        return False, 0
+
+    def restante(self, token: str | None) -> int:
+        """Segundos que le quedan a la sesión con los encargos desbloqueados."""
+        if not token or len(token) > 100:
+            return 0
+        fila = self.almacen.uno("SELECT claude_hasta FROM sesiones WHERE huella = ?", (huella(token),))
+        return max(0, (fila["claude_hasta"] if fila else 0) - int(time.time()))
+
+    def estado(self, token: str | None) -> dict[str, object]:
+        permanente, segundos = self.bloqueo()
+        return {"clave": self.configurada(), "desbloqueo": self.restante(token),
+                "bloqueado": "permanente" if permanente else segundos or None}
+
+    def autorizar(self, token: str | None, clave: str | None, ip: str, minutos: int) -> None:
+        """Deja pasar si la sesión está desbloqueada o la clave es buena; si no, lanza ErrorGuardia."""
+        guardada = leer_clave(self.fichero)
+        if not guardada:
+            raise ErrorGuardia(403, "Los encargos a Claude necesitan su propia clave. Créala en la terminal del equipo: "
+                                    "python3 -m timon clave-claude")
+        permanente, segundos = self.bloqueo()
+        if permanente:
+            raise ErrorGuardia(423, "Los encargos a Claude están bloqueados por demasiados intentos con una clave mala. "
+                                    "Para volver a usarlos, pon otra clave en la terminal: python3 -m timon clave-claude")
+        if segundos:
+            raise ErrorGuardia(423, f"Demasiados intentos con la clave de Claude. Prueba dentro de {max(1, round(segundos / 60))} min.")
+        if self.restante(token) and not clave:
+            return
+        if not clave:
+            raise ErrorGuardia(403, "Escribe la clave de Claude.")
+        if len(clave) > 1024 or not comprobar_clave(clave, guardada):
+            self.almacen.ejecutar("INSERT INTO intentos_claude (ip, ts) VALUES (?, ?)", (ip[:64], int(time.time())))
+            time.sleep(0.5)
+            raise ErrorGuardia(401, "Esa no es la clave de Claude. Por seguridad se ha cerrado la sesión.", cerrar_sesion=True)
+        if token:
+            hasta = int(time.time()) + minutos * 60
+            self.almacen.ejecutar("UPDATE sesiones SET claude_hasta = ? WHERE huella = ?", (hasta, huella(token)))
+
+    def bloquear_sesiones(self) -> None:
+        self.almacen.ejecutar("UPDATE sesiones SET claude_hasta = 0")
+
+    def reiniciar(self) -> None:
+        """Tras poner una clave nueva: fuera los fallos acumulados y los desbloqueos."""
+        self.almacen.ejecutar("DELETE FROM intentos_claude")
+        self.bloquear_sesiones()

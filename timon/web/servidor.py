@@ -2,6 +2,15 @@
 
 Solo biblioteca estándar. Pensado para escuchar en 127.0.0.1 detrás de un túnel
 (Cloudflare, Tailscale…) que pone el HTTPS.
+
+Defensas, además de la clave y las sesiones (ver seguridad.py):
+- Solo responde a los nombres que conoce en la cabecera Host (DNS rebinding).
+- Lo que cambia algo exige la cabecera X-Timon y el mismo origen (CSRF); la API
+  tampoco responde a peticiones de otras webs (Sec-Fetch-Site).
+- Cabeceras estrictas (CSP sin nada en línea, sin marcos, aislamiento entre
+  orígenes), tope de conexiones a la vez y tiempo máximo para mandar la petición.
+- Los encargos a Claude piden una clave aparte y solo se aceptan desde el propio
+  equipo, la red de casa o Tailscale.
 """
 
 from __future__ import annotations
@@ -29,7 +38,19 @@ from ..fuentes import git as fgit
 from ..fuentes import systemd as fsystemd
 from ..nucleo import Timon
 from ..pendientes import ErrorValidacion, analizar
-from ..seguridad import DURACION_SESION, Limitador, Sesiones, comprobar_clave, guardar_clave, leer_clave
+from ..seguridad import (
+    DURACION_SESION,
+    MINIMO_PANEL,
+    ErrorGuardia,
+    GuardiaClaude,
+    Limitador,
+    Sesiones,
+    comprobar_clave,
+    guardar_clave,
+    huella,
+    leer_clave,
+    problemas_clave,
+)
 
 log = logging.getLogger("timon.web")
 
@@ -37,8 +58,10 @@ ESTATICOS = Path(__file__).parent / "estaticos"
 COOKIE = "timon_sesion"
 MAX_CUERPO = 64 * 1024
 MAX_SSE = 40
+MAX_CONEXIONES = 120
+TIEMPO_PETICION = 30
 CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
     "connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
     "form-action 'self'; object-src 'none'"
 )
@@ -46,10 +69,16 @@ CABECERAS_SEGURIDAD = {
     "Content-Security-Policy": CSP,
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "same-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": ("camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), "
+                           "midi=(), display-capture=(), clipboard-read=()"),
     "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "X-Permitted-Cross-Domain-Policies": "none",
+    "Origin-Agent-Cluster": "?1",
 }
+HSTS = "max-age=31536000"
 REDES_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COMPRIMIBLES = ("application/json", "text/", "application/javascript", "image/svg+xml", "application/manifest+json")
 
@@ -108,7 +137,8 @@ class Peticion:
                     return self.cabeceras[cabecera].strip()
             reenviada = self.cabeceras.get("X-Forwarded-For")
             if reenviada:
-                return reenviada.split(",")[0].strip()
+                # La última la añade el proxy de este equipo; las anteriores las puede inventar el cliente.
+                return reenviada.split(",")[-1].strip()
         return remota
 
     @property
@@ -153,6 +183,8 @@ class Api:
         self.timon = timon
         self.sesiones = Sesiones(timon.almacen)
         self.limitador = Limitador(timon.almacen)
+        self.guardia = GuardiaClaude(timon.almacen, rutas.fichero_clave_claude())
+        self.hosts: set[str] = set()
         self.sse_activos = threading.BoundedSemaphore(MAX_SSE)
         self.rutas: list[Ruta] = []
         self._registrar()
@@ -193,10 +225,18 @@ class Api:
         r("GET", r"/api/claude/(?P<id>\d+)", Api.encargo)
         r("POST", r"/api/claude/(?P<id>\d+)/seguir", Api.seguir_encargo)
         r("POST", r"/api/claude/(?P<id>\d+)/cancelar", Api.cancelar_encargo)
+        r("POST", "/api/claude/bloquear", Api.bloquear_claude)
         r("GET", "/api/preferencias", Api.preferencias)
         r("PUT", "/api/preferencias", Api.guardar_preferencias)
 
     # -------------------------------------------------------------- sesión
+    def permitir_hosts(self, host: str, puerto: int) -> None:
+        nombres = {"127.0.0.1", "localhost", "[::1]", host if ":" not in host else f"[{host}]"}
+        self.hosts = {f"{n}:{puerto}" for n in nombres} | {d.lower() for d in self.timon.config.dominios}
+
+    def host_permitido(self, peticion: Peticion) -> bool:
+        return (peticion.cabeceras.get("Host") or "").strip().lower() in self.hosts
+
     def sesion_valida(self, peticion: Peticion) -> bool:
         return self.sesiones.valida(peticion.cookies.get(COOKIE))
 
@@ -227,12 +267,15 @@ class Api:
         if not guardada:
             raise ErrorHTTP(409, "Todavía no hay clave. Créala con: python3 -m timon clave")
         clave = str(peticion.json().get("clave") or "")
-        if not clave or not comprobar_clave(clave, guardada):
+        if not clave or len(clave) > 1024 or not comprobar_clave(clave, guardada):
             self.limitador.fallo(ip)
+            self.timon.almacen.anotar("aviso", "seguridad", f"Intento de entrar con una clave mala desde {ip}", detalle={"ip": ip})
             time.sleep(0.4)
             raise ErrorHTTP(401, "Esa clave no es.")
         self.limitador.exito(ip)
-        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""))
+        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), ip)
+        self.timon.almacen.anotar("info", "seguridad", f"Entrada en Timón desde {ip}",
+                                  detalle={"ip": ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]})
         return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, token, DURACION_SESION)})
 
     def salir(self, peticion: Peticion) -> Respuesta:
@@ -250,12 +293,18 @@ class Api:
                 raise ErrorHTTP(403, "La clave actual no es correcta.")
         elif not peticion.es_local:
             raise ErrorHTTP(403, "La primera clave solo se puede crear desde el propio equipo.")
-        if len(nueva) < 10:
-            raise ErrorHTTP(400, "La clave necesita al menos 10 caracteres.")
+        problemas = problemas_clave(nueva, MINIMO_PANEL)
+        if problemas:
+            raise ErrorHTTP(400, f"La clave {problemas[0]}.")
+        de_claude = leer_clave(rutas.fichero_clave_claude())
+        if de_claude and comprobar_clave(nueva, de_claude):
+            raise ErrorHTTP(400, "La clave del panel tiene que ser distinta de la de Claude.")
         guardar_clave(rutas.fichero_clave(), nueva)
         if guardada:
-            self.timon.almacen.ejecutar("DELETE FROM sesiones")
-        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""))
+            self.sesiones.cerrar_todas()
+        self.timon.almacen.anotar("aviso", "seguridad", f"Clave del panel cambiada desde {peticion.ip}; sesiones cerradas",
+                                  detalle={"ip": peticion.ip})
+        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), peticion.ip)
         return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, token, DURACION_SESION)})
 
     # -------------------------------------------------------------- estado
@@ -494,10 +543,39 @@ class Api:
             raise ErrorHTTP(403, "Por seguridad, a Claude solo se le pueden pedir cosas desde casa o por Tailscale. "
                                  "Se puede cambiar con desde_internet = true en [claude].")
 
+    def _autorizar_claude(self, peticion: Peticion, cuerpo: dict[str, Any]) -> Respuesta | None:
+        """None si puede encargar; si no, la respuesta de error (que puede cerrar la sesión)."""
+        self._poder_encargar(peticion)
+        token = peticion.cookies.get(COOKIE)
+        clave = cuerpo.get("clave_claude")
+        try:
+            self.guardia.autorizar(token, clave if isinstance(clave, str) else None, peticion.ip,
+                                   self.timon.config.claude_desbloqueo_minutos)
+        except ErrorGuardia as error:
+            if not error.cerrar_sesion:
+                return Respuesta({"error": error.mensaje}, error.estado)
+            self.sesiones.cerrar(token)
+            evento = self.timon.almacen.anotar(
+                "critico", "seguridad", f"Clave de Claude incorrecta desde {peticion.ip}: sesión cerrada",
+                detalle={"ip": peticion.ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]})
+            self.timon.estado.emitir("bitacora", evento)
+            return Respuesta({"error": error.mensaje}, error.estado, cabeceras={"Set-Cookie": self._galleta(peticion, "", 0)})
+        return None
+
+    def _origen(self, peticion: Peticion) -> dict[str, str]:
+        return {"ip": peticion.ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]}
+
     def claude(self, peticion: Peticion) -> Respuesta:
         resumen = self.timon.claude.resumen()
         resumen["aqui"] = self._red_de_confianza(peticion)
+        resumen.update(self.guardia.estado(peticion.cookies.get(COOKIE)))
         return Respuesta({"resumen": resumen, "encargos": self.timon.claude.lista()})
+
+    def bloquear_claude(self, peticion: Peticion) -> Respuesta:
+        token = peticion.cookies.get(COOKIE)
+        if token:
+            self.timon.almacen.ejecutar("UPDATE sesiones SET claude_hasta = 0 WHERE huella = ?", (huella(token),))
+        return Respuesta({"ok": True})
 
     def _id_encargo(self, peticion: Peticion) -> int:
         return int(peticion.parametros["id"])
@@ -514,23 +592,28 @@ class Api:
         return Respuesta(encargo)
 
     def encargar(self, peticion: Peticion) -> Respuesta:
-        self._poder_encargar(peticion)
         cuerpo = peticion.json()
+        denegado = self._autorizar_claude(peticion, cuerpo)
+        if denegado:
+            return denegado
         datos = {k: cuerpo.get(k) for k in ("texto", "modo", "aviso", "app", "repo") if cuerpo.get(k) is not None}
         for clave in ("aviso", "app", "repo", "modo"):
             if clave in datos and (not isinstance(datos[clave], str) or len(datos[clave]) > 300):
                 raise ErrorHTTP(400, f"«{clave}» no es válido.")
         try:
-            return Respuesta(self.timon.claude.encargar(datos), 201)
+            return Respuesta(self.timon.claude.encargar(datos, self._origen(peticion)), 201)
         except ErrorEncargo as error:
             raise ErrorHTTP(409 if "esperando" in str(error) else 400, str(error)) from error
 
     def seguir_encargo(self, peticion: Peticion) -> Respuesta:
-        self._poder_encargar(peticion)
         cuerpo = peticion.json()
+        denegado = self._autorizar_claude(peticion, cuerpo)
+        if denegado:
+            return denegado
         try:
             return Respuesta(self.timon.claude.seguir(self._id_encargo(peticion),
-                                                     {"texto": cuerpo.get("texto"), "modo": cuerpo.get("modo")}))
+                                                     {"texto": cuerpo.get("texto"), "modo": cuerpo.get("modo")},
+                                                     self._origen(peticion)))
         except ErrorEncargo as error:
             raise ErrorHTTP(409, str(error)) from error
 
@@ -579,6 +662,7 @@ class Manejador(BaseHTTPRequestHandler):
     server_version = "Timon"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = TIEMPO_PETICION  # sin esto, una conexión que no manda nada ocupa un hilo para siempre
     api: Api
 
     def log_message(self, formato: str, *args: Any) -> None:
@@ -598,6 +682,8 @@ class Manejador(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         for clave, valor in CABECERAS_SEGURIDAD.items():
             self.send_header(clave, valor)
+        if self.headers.get("X-Forwarded-Proto") == "https" or '"https"' in (self.headers.get("CF-Visitor") or ""):
+            self.send_header("Strict-Transport-Security", HSTS)
         if "Cache-Control" not in respuesta.cabeceras:
             self.send_header("Cache-Control", "no-store")
         for clave, valor in respuesta.cabeceras.items():
@@ -627,8 +713,12 @@ class Manejador(BaseHTTPRequestHandler):
     def _despachar(self, metodo: str, cabeza: bool = False) -> None:
         peticion = Peticion(self, metodo)
         try:
+            if not self.api.host_permitido(peticion):
+                raise ErrorHTTP(421, "Timón no responde a ese nombre. Si entras por un túnel, añádelo a dominios en [general].")
             if metodo != "GET":
                 self._comprobar_origen(peticion)
+            elif peticion.ruta.startswith("/api/") and peticion.cabeceras.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+                raise ErrorHTTP(403, "Origen no permitido.")
             if peticion.ruta == "/api/eventos" and metodo == "GET":
                 if not self.api.sesion_valida(peticion):
                     raise ErrorHTTP(401, "Entra primero.")
@@ -670,6 +760,8 @@ class Manejador(BaseHTTPRequestHandler):
         """Las peticiones que cambian algo tienen que venir de la propia web."""
         if peticion.cabeceras.get("X-Timon") != "1":
             raise ErrorHTTP(403, "Falta la cabecera X-Timon.")
+        if peticion.cabeceras.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            raise ErrorHTTP(403, "Origen no permitido.")
         origen = peticion.cabeceras.get("Origin")
         if origen and origen != "null":
             host = urlsplit(origen).netloc
@@ -701,9 +793,33 @@ class Manejador(BaseHTTPRequestHandler):
 class Servidor(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._plazas = threading.BoundedSemaphore(MAX_CONEXIONES)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Un tope de conexiones a la vez: cada una es un hilo.
+        if not self._plazas.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._plazas.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._plazas.release()
 
 
 def crear(timon: Timon, host: str, puerto: int) -> Servidor:
     api = Api(timon)
     manejador = type("ManejadorTimon", (Manejador,), {"api": api})
-    return Servidor((host, puerto), manejador)
+    servidor = Servidor((host, puerto), manejador)
+    api.permitir_hosts(host, servidor.server_address[1])
+    return servidor

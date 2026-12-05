@@ -204,7 +204,7 @@ function Ajustes() {
         <strong>Cambiar la clave</strong>
         <form class="pila" onSubmit=${cambiarClave}>
           <input class="entrada" type="password" autocomplete="current-password" placeholder="Clave actual" value=${actual} onInput=${(e) => setActual(e.target.value)} required aria-label="Clave actual" />
-          <input class="entrada" type="password" autocomplete="new-password" placeholder="Clave nueva (10 caracteres o más)" minlength="10" value=${nueva} onInput=${(e) => setNueva(e.target.value)} required aria-label="Clave nueva" />
+          <input class="entrada" type="password" autocomplete="new-password" placeholder="Clave nueva (16 caracteres o más)" minlength="16" value=${nueva} onInput=${(e) => setNueva(e.target.value)} required aria-label="Clave nueva" />
           <div><${BotonAccion} tipo="submit" ocupado=${ocupado === "clave"}>Cambiar clave<//></div>
         </form>
       </section>

@@ -2,6 +2,9 @@
 
     python3 -m timon            arranca el panel (por defecto en http://127.0.0.1:8040/)
     python3 -m timon clave      pone o cambia la clave de acceso
+    python3 -m timon clave-claude   pone la clave aparte para los encargos a Claude
+                                    (--generar: la inventa Timón; --quitar: desactiva los encargos)
+    python3 -m timon sesiones   lista las sesiones abiertas (--cerrar: las cierra todas)
     python3 -m timon rutas      dice dónde están la configuración y los datos
     python3 -m timon resumen    imprime en la terminal lo que te toca
     python3 -m timon demo       panel con datos inventados, sin tocar nada real
@@ -21,7 +24,17 @@ from pathlib import Path
 
 from . import __version__, config, rutas
 from .almacen import Almacen
-from .seguridad import guardar_clave
+from .seguridad import (
+    MINIMO_CLAUDE,
+    MINIMO_PANEL,
+    GuardiaClaude,
+    Sesiones,
+    comprobar_clave,
+    generar_clave,
+    guardar_clave,
+    leer_clave,
+    problemas_clave,
+)
 
 
 def _servir(cfg: config.Config, almacen: Almacen, demo: bool = False) -> int:
@@ -57,20 +70,73 @@ def _servir(cfg: config.Config, almacen: Almacen, demo: bool = False) -> int:
     return 0
 
 
-def _clave() -> int:
-    rutas.preparar()
-    print("Clave para entrar en Timón (mínimo 10 caracteres).")
+def _pedir_clave(minimo: dict[str, int], distinta_de: Path, nombre_otra: str) -> str:
+    otra = leer_clave(distinta_de)
     while True:
         clave = getpass.getpass("Clave: ")
-        if len(clave) < 10:
-            print("Demasiado corta.")
+        problemas = problemas_clave(clave, minimo)
+        if problemas:
+            print("No vale: " + "; ".join(problemas) + ".")
+            continue
+        if otra and comprobar_clave(clave, otra):
+            print(f"Tiene que ser distinta de la {nombre_otra}.")
             continue
         if getpass.getpass("Repítela: ") != clave:
             print("No coinciden.")
             continue
-        break
+        return clave
+
+
+def _clave() -> int:
+    rutas.preparar()
+    print(f"Clave para entrar en Timón: al menos {MINIMO_PANEL['largo']} caracteres y difícil de adivinar.")
+    clave = _pedir_clave(MINIMO_PANEL, rutas.fichero_clave_claude(), "clave de Claude")
     guardar_clave(rutas.fichero_clave(), clave)
     print(f"Guardada en {rutas.fichero_clave()}")
+    if rutas.base_de_datos().exists():
+        cerradas = Sesiones(Almacen(rutas.base_de_datos())).cerrar_todas()
+        if cerradas:
+            print(f"Cerradas {cerradas} sesiones abiertas con la clave anterior.")
+    return 0
+
+
+def _clave_claude(generar: bool, quitar: bool) -> int:
+    """La clave de Claude solo se pone aquí, en la terminal: quien solo tenga la web no puede crearla ni cambiarla."""
+    rutas.preparar()
+    guardia = GuardiaClaude(Almacen(rutas.base_de_datos()), rutas.fichero_clave_claude())
+    if quitar:
+        rutas.fichero_clave_claude().unlink(missing_ok=True)
+        guardia.reiniciar()
+        print("Clave de Claude quitada: desde la web ya no se pueden encargar trabajos a Claude.")
+        return 0
+    if generar:
+        clave = generar_clave()
+        print("Clave de Claude (cópiala en tu gestor de contraseñas; no se vuelve a mostrar):\n")
+        print(f"    {clave}\n")
+    else:
+        print(f"Clave para encargar trabajos a Claude desde la web: al menos {MINIMO_CLAUDE['largo']} caracteres, "
+              "muy difícil de adivinar y distinta de la del panel.")
+        print("Consejo: python3 -m timon clave-claude --generar crea una aleatoria.")
+        clave = _pedir_clave(MINIMO_CLAUDE, rutas.fichero_clave(), "clave del panel")
+    guardar_clave(rutas.fichero_clave_claude(), clave)
+    guardia.reiniciar()
+    print(f"Guardada en {rutas.fichero_clave_claude()}. Los bloqueos por intentos fallidos se han borrado.")
+    return 0
+
+
+def _sesiones(cerrar: bool) -> int:
+    rutas.preparar()
+    sesiones = Sesiones(Almacen(rutas.base_de_datos()))
+    if cerrar:
+        print(f"Cerradas {sesiones.cerrar_todas()} sesiones.")
+        return 0
+    lista = sesiones.lista()
+    if not lista:
+        print("No hay sesiones abiertas.")
+    for sesion in lista:
+        creada = time.strftime("%d-%m-%Y %H:%M", time.localtime(int(sesion["creada"])))  # type: ignore[arg-type]
+        usada = time.strftime("%d-%m-%Y %H:%M", time.localtime(int(sesion["usada"] or sesion["creada"])))  # type: ignore[arg-type]
+        print(f"- desde {sesion['ip'] or '?'}, abierta el {creada}, usada el {usada}\n  {sesion['agente'] or '(navegador desconocido)'}")
     return 0
 
 
@@ -96,7 +162,11 @@ def _resumen(cfg: config.Config, almacen: Almacen) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="timon", description="Panel de mando de tus apps, tu código y tu servidor.")
-    parser.add_argument("orden", nargs="?", default="servir", choices=["servir", "clave", "rutas", "resumen", "demo"])
+    parser.add_argument("orden", nargs="?", default="servir",
+                        choices=["servir", "clave", "clave-claude", "sesiones", "rutas", "resumen", "demo"])
+    parser.add_argument("--generar", action="store_true", help="clave-claude: crea una clave aleatoria")
+    parser.add_argument("--quitar", action="store_true", help="clave-claude: quita la clave (desactiva los encargos)")
+    parser.add_argument("--cerrar", action="store_true", help="sesiones: cierra todas las sesiones abiertas")
     parser.add_argument("--escuchar", help="host:puerto (sustituye al de la configuración)")
     parser.add_argument("-v", "--detalle", action="store_true", help="registro detallado")
     parser.add_argument("--version", action="version", version=f"Timón {__version__}")
@@ -106,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.orden == "clave":
         return _clave()
+    if args.orden == "clave-claude":
+        return _clave_claude(args.generar, args.quitar)
+    if args.orden == "sesiones":
+        return _sesiones(args.cerrar)
     if args.orden == "rutas":
         print(f"Configuración: {rutas.fichero_config()}")
         print(f"Datos:         {rutas.carpeta_datos()}")
@@ -116,9 +190,10 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["TIMON_DATOS"] = str(temporal / "datos")
         rutas.preparar()
         guardar_clave(rutas.fichero_clave(), "timon-demo-1")
+        guardar_clave(rutas.fichero_clave_claude(), "timon-demo-claude-1")
         cfg = config.desde_dict({"general": {"escuchar": args.escuchar or "127.0.0.1:8041", "github": False,
                                              "comprobar_publicos": False, "proyectos": str(temporal / "nada")}})
-        print("Demo: la clave es timon-demo-1")
+        print("Demo: la clave es timon-demo-1 y la de Claude, timon-demo-claude-1")
         return _servir(cfg, Almacen(rutas.base_de_datos()), demo=True)
 
     try:

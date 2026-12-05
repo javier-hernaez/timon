@@ -82,6 +82,11 @@ puede abrir en la terminal con `claude --resume`).
   propio control frena lo delicado o irreversible.
 - **Solo mirar** usa el modo plan: investiga y explica, sin cambiar nada.
 
+Encargar algo pide una clave aparte, distinta de la del panel, que solo se crea
+en la terminal del equipo (`python3 -m timon clave-claude --generar`). Sin ella el
+botón explica cómo crearla y no se puede encargar nada. Una vez escrita, vale
+unos minutos en esa sesión (`desbloqueo_minutos`, 5 por defecto).
+
 Trabaja en un encargo a la vez (el resto espera en cola) y como mucho una hora
 por encargo. Con systemd corre en su propio *scope*, fuera de `timon.service`: si
 Timón se reinicia, el trabajo sigue y Timón lo retoma al arrancar.
@@ -92,7 +97,11 @@ Timón se reinicia, el trabajo sigue y Timón lo retoma al arrancar.
 git clone https://github.com/javier-hernaez/timon.git && cd timon
 python3 -m timon clave      # la clave para entrar
 deploy/instalar.sh          # servicio systemd de usuario, en http://127.0.0.1:8040/
+python3 -m timon clave-claude --generar   # opcional: para encargar trabajos a Claude
 ```
+
+`python3 -m timon sesiones` lista las sesiones abiertas y `--cerrar` las cierra
+todas.
 
 Timón corre fuera de Docker a propósito: necesita ver los repos, el socket de
 Docker, systemd y el diario del sistema, y tiene que seguir en pie aunque
@@ -101,7 +110,7 @@ Docker se caiga. Tu usuario tiene que estar en el grupo `docker`.
 Para verlo sin tocar nada real:
 
 ```sh
-python3 -m timon demo       # http://127.0.0.1:8041/, clave timon-demo-1
+python3 -m timon demo       # http://127.0.0.1:8041/, clave timon-demo-1 (y timon-demo-claude-1)
 ```
 
 `python3 -m timon resumen` hace una pasada por todo e imprime lo que te toca
@@ -132,6 +141,7 @@ local = "http://192.168.1.1"
 | clave | por defecto | |
 |---|---|---|
 | `escuchar` | `"127.0.0.1:8040"` | dirección de la web |
+| `dominios` | `[]` | nombres por los que se entra a través de un túnel o proxy |
 | `proyectos` | `"~/work"` | carpeta con los repos |
 | `fetch_minutos` | `30` | cada cuánto se hace `git fetch`; `0` para no hacerlo |
 | `github` | `true` | consultar GitHub con `gh` |
@@ -142,23 +152,45 @@ local = "http://192.168.1.1"
 
 En `[avisos]` se ajustan los umbrales: `disco` (85 %), `temperatura` (85 °C)
 y `cambios_horas` (24: a partir de ahí, los cambios sin commitear pasan de
-nota a aviso).
+nota a aviso). En `[claude]`: `activo`, `carpeta`, `modelo`, `esfuerzo`,
+`minutos` (60), `desde_internet` (`false`) y `desbloqueo_minutos` (5; 0 para
+pedir la clave en cada encargo).
 
 ## Seguridad
 
 Desde Timón se pueden reiniciar contenedores y servicios, así que:
 
-- Escucha solo en `127.0.0.1`. Para entrar desde fuera, ponle delante un
-  túnel o proxy con HTTPS (Cloudflare Tunnel, Caddy…); la cookie se marca
-  `Secure` sola gracias a `X-Forwarded-Proto`.
-- La clave se guarda con scrypt. Las sesiones son un token aleatorio en una
-  cookie `HttpOnly` y `SameSite=Strict`; en la base de datos solo queda su
-  SHA-256. Tras 5 intentos fallidos desde una IP hay que esperar 15 minutos.
-- Toda petición que cambia algo exige una cabecera propia y el mismo origen,
-  y la web se sirve con una CSP sin scripts en línea ni de terceros.
-- A Claude solo se le pueden hacer encargos desde el propio equipo, la red de
-  casa o Tailscale, no a través de un túnel público, aunque haya sesión
-  (`desde_internet = true` en `[claude]` lo cambia).
+- Escucha solo en `127.0.0.1` y solo responde a sus nombres en la cabecera
+  `Host` (`127.0.0.1`, `localhost` y los de `dominios`), así que una web
+  maliciosa no puede llegar a él apuntando su dominio a `127.0.0.1` (*DNS
+  rebinding*). Para entrar desde fuera, ponle delante un túnel o proxy con
+  HTTPS (Cloudflare Tunnel, Caddy…) y añade su nombre a `dominios`; la cookie
+  se marca `Secure` y se manda HSTS gracias a `X-Forwarded-Proto`.
+- Las claves se guardan con scrypt, en ficheros que solo puede leer tu usuario
+  (si alguien abre los permisos, Timón los vuelve a cerrar; si el fichero es de
+  otro usuario, no lo usa). La del panel necesita al menos 16 caracteres y no
+  ser predecible. Las sesiones son un token aleatorio en una cookie `HttpOnly` y
+  `SameSite=Strict`; en la base de datos solo queda su SHA-256. Caducan tras 7
+  días sin usarse y, en cualquier caso, a los 30. Tras 5 intentos fallidos
+  desde una IP hay que esperar 15 minutos. Cada entrada, fallida o no, queda en
+  la bitácora con su IP.
+- Toda petición que cambia algo exige una cabecera propia y el mismo origen, y
+  la API no responde a peticiones lanzadas desde otras webs (`Sec-Fetch-Site`).
+  La web se sirve con una CSP estricta (nada en línea ni de terceros, sin
+  marcos) y aislada de otros orígenes (COOP, COEP y CORP).
+- Encargar trabajo a Claude pide **su propia clave**, de al menos 20
+  caracteres, muy difícil de adivinar y distinta de la del panel. Solo se crea
+  en la terminal, así que quien robe una sesión no puede ponerla ni cambiarla.
+  Cada intento con una clave mala cierra la sesión que lo hizo y queda en la
+  bitácora como problema; 3 fallos en una hora bloquean los encargos una hora,
+  y 5 en un día los bloquean hasta que se pone una clave nueva en la terminal.
+  Además, solo se aceptan desde el propio equipo, la red de casa o Tailscale,
+  no a través de un túnel público (`desde_internet = true` lo cambia). Lo que
+  Timón le pasa del aviso va marcado como datos, no como instrucciones.
+- No se puede tener abierto más de un número limitado de conexiones a la vez, y
+  una conexión que no manda su petición en 30 segundos se cierra.
+- El servicio de systemd corre con `NoNewPrivileges`, `UMask=0077` y sin
+  tiempo real, cambios de personalidad ni bits setuid.
 - Solo actúa sobre lo que conoce: contenedores que existen, servicios de tu
   usuario y ficheros que aparecen en el `git status`. Solo deja eliminar
   contenedores parados que no son de ningún proyecto.
@@ -188,7 +220,7 @@ timon/
   bitacora.py     detecta lo que ha pasado comparando cada lectura con la anterior
   pendientes.py   tareas y la escritura rápida en castellano
   almacen.py      SQLite: pendientes, notas, bitácora, silencios, métricas, sesiones
-  seguridad.py    clave, sesiones y freno a los intentos
+  seguridad.py    claves, sesiones, freno a los intentos y clave de Claude
   web/            servidor HTTP, API, eventos en directo y la web (sin compilación)
   demo.py         datos inventados para la demo y las pruebas
 ```

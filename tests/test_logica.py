@@ -14,7 +14,21 @@ from timon import atencion, bitacora, catalogo, config
 from timon.almacen import Almacen
 from timon.fuentes import git
 from timon.pendientes import Pendientes, analizar
-from timon.seguridad import Limitador, Sesiones, cifrar_clave, comprobar_clave
+from timon.seguridad import (
+    MINIMO_CLAUDE,
+    MINIMO_PANEL,
+    ErrorGuardia,
+    GuardiaClaude,
+    Limitador,
+    Sesiones,
+    cifrar_clave,
+    comprobar_clave,
+    generar_clave,
+    guardar_clave,
+    huella,
+    leer_clave,
+    problemas_clave,
+)
 
 APPS = [{"id": "tienda", "nombre": "Tienda"}, {"id": "panel-casa", "nombre": "panel-casa"},
         {"id": "copias", "nombre": "Copias de seguridad"}]
@@ -150,6 +164,73 @@ class Seguridad(unittest.TestCase):
             limitador.fallo("1.2.3.4")
         self.assertGreater(limitador.bloqueado("1.2.3.4"), 0)
         self.assertEqual(limitador.bloqueado("5.6.7.8"), 0)
+
+    def test_sesion_caduca_sin_uso_y_a_los_30_dias(self) -> None:
+        almacen = Almacen(":memory:")
+        self.addCleanup(almacen.cerrar)
+        sesiones = Sesiones(almacen)
+        token = sesiones.crear("navegador", "1.2.3.4")
+        ahora = int(time.time())
+        almacen.ejecutar("UPDATE sesiones SET caduca = ? WHERE huella = ?", (ahora - 1, huella(token)))
+        self.assertFalse(sesiones.valida(token))
+        token = sesiones.crear()
+        almacen.ejecutar("UPDATE sesiones SET creada = ?, caduca = ? WHERE huella = ?", (ahora - 31 * 86400, ahora + 3600, huella(token)))
+        self.assertFalse(sesiones.valida(token))
+        self.assertEqual(sesiones.cerrar_todas(), 1)  # la caducada se borró al crear la segunda
+
+    def test_claves_exigentes(self) -> None:
+        for mala in ("corta", "a" * 30, "abcdefghijklmnopqrstuvwxyz", "MiPasswordDeTimonLarga2026!", " espacio-delante-y-larga-123"):
+            self.assertTrue(problemas_clave(mala, MINIMO_CLAUDE), mala)
+        for buena in ("caballo grapa batería correcta luna", "K7#pz-Q2m!x9-Lr4w&b8"):
+            self.assertEqual(problemas_clave(buena, MINIMO_CLAUDE), [], buena)
+        self.assertEqual(problemas_clave("mi gato duerme al sol", MINIMO_PANEL), [])
+        generadas = {generar_clave() for _ in range(20)}
+        self.assertEqual(len(generadas), 20)
+        self.assertTrue(all(len(c) == 35 and not problemas_clave(c, MINIMO_CLAUDE) for c in generadas))
+
+    def test_fichero_de_clave(self) -> None:
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "clave"
+            self.assertIsNone(leer_clave(ruta))
+            guardar_clave(ruta, "una clave cualquiera")
+            self.assertEqual(ruta.stat().st_mode & 0o777, 0o600)
+            ruta.chmod(0o644)
+            self.assertTrue(comprobar_clave("una clave cualquiera", leer_clave(ruta) or ""))
+            self.assertEqual(ruta.stat().st_mode & 0o777, 0o600)  # se cierran los permisos al leerla
+
+    def test_guardia_de_claude(self) -> None:
+        almacen = Almacen(":memory:")
+        self.addCleanup(almacen.cerrar)
+        with tempfile.TemporaryDirectory() as carpeta:
+            fichero = Path(carpeta) / "clave-claude"
+            guardia = GuardiaClaude(almacen, fichero)
+            token = Sesiones(almacen).crear()
+            with self.assertRaises(ErrorGuardia) as sin_clave:
+                guardia.autorizar(token, "lo-que-sea", "1.2.3.4", 5)
+            self.assertEqual(sin_clave.exception.estado, 403)
+            guardar_clave(fichero, "la clave buena de claude")
+            guardia.autorizar(token, "la clave buena de claude", "1.2.3.4", 5)
+            self.assertGreater(guardia.restante(token), 290)
+            guardia.autorizar(token, None, "1.2.3.4", 5)  # desbloqueada: no la vuelve a pedir
+            guardia.bloquear_sesiones()
+            with self.assertRaises(ErrorGuardia):
+                guardia.autorizar(token, None, "1.2.3.4", 5)
+            for _ in range(3):
+                with self.assertRaises(ErrorGuardia) as mala:
+                    guardia.autorizar(token, "otra", "1.2.3.4", 5)
+                self.assertTrue(mala.exception.cerrar_sesion)
+            with self.assertRaises(ErrorGuardia) as bloqueada:
+                guardia.autorizar(token, "la clave buena de claude", "1.2.3.4", 5)
+            self.assertEqual(bloqueada.exception.estado, 423)
+            # Cinco fallos en un día: bloqueada hasta poner otra clave en la terminal.
+            ayer = int(time.time()) - 7200
+            almacen.ejecutar("UPDATE intentos_claude SET ts = ?", (ayer,))
+            almacen.ejecutar("INSERT INTO intentos_claude (ip, ts) VALUES ('5.6.7.8', ?), ('5.6.7.8', ?)", (ayer, ayer))
+            self.assertEqual(guardia.bloqueo(), (True, 0))
+            guardia.reiniciar()
+            self.assertEqual(guardia.bloqueo(), (False, 0))
+            guardia.autorizar(token, "la clave buena de claude", "1.2.3.4", 0)
+            self.assertEqual(guardia.restante(token), 0)  # desbloqueo_minutos = 0: la pide siempre
 
 
 def _contenedor(nombre: str, proyecto: str | None, **extra: object) -> dict:

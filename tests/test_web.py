@@ -1,4 +1,5 @@
-"""Pruebas de la API: sesión, protección contra CSRF, límites, estáticos y operaciones básicas.
+"""Pruebas de la API: sesión, protección contra CSRF y DNS rebinding, límites, clave de Claude,
+estáticos y operaciones básicas.
 
 Usa las fuentes de la demo, así que no toca Docker, git ni systemd.
 """
@@ -12,6 +13,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+
+CLAVE_CLAUDE = "otra-clave-larga-solo-para-claude"
 
 
 class Web(unittest.TestCase):
@@ -29,6 +32,7 @@ class Web(unittest.TestCase):
 
         rutas.preparar()
         guardar_clave(rutas.fichero_clave(), "clave-de-prueba")
+        guardar_clave(rutas.fichero_clave_claude(), CLAVE_CLAUDE)
         almacen = Almacen(rutas.base_de_datos())
         # Sin la orden claude de verdad: aquí solo se prueba la API, no se lanza nada.
         cls.timon = Timon(config.desde_dict({"general": {"github": False}, "claude": {"orden": "/bin/true"}}), almacen,
@@ -83,8 +87,15 @@ class Web(unittest.TestCase):
         datos = json.loads(cuerpo)
         self.assertIn("portada", datos)
         self.assertTrue(any(a["id"] == "tienda" for a in datos["apps"]))
-        self.assertIn("default-src 'self'", cabeceras["content-security-policy"])
+        self.assertIn("default-src 'none'", cabeceras["content-security-policy"])
+        self.assertIn("frame-ancestors 'none'", cabeceras["content-security-policy"])
         self.assertEqual(cabeceras["x-frame-options"], "DENY")
+        self.assertEqual(cabeceras["referrer-policy"], "no-referrer")
+        self.assertEqual(cabeceras["cross-origin-resource-policy"], "same-origin")
+        self.assertEqual(cabeceras["cache-control"], "no-cache")
+        self.assertNotIn("strict-transport-security", cabeceras)
+        _, por_https, _ = self.pedir("GET", "/salud", cabeceras={"X-Forwarded-Proto": "https"})
+        self.assertIn("max-age=", por_https["strict-transport-security"])
         estado, _, _ = self.pedir("GET", "/api/estado", cookie=cookie, cabeceras={"If-None-Match": cabeceras["etag"]})
         self.assertEqual(estado, 304)
 
@@ -94,6 +105,17 @@ class Web(unittest.TestCase):
         estado, _, _ = self.pedir("POST", "/api/pendientes", {"titulo": "x"}, cookie=cookie,
                                   cabeceras={"Origin": "https://malo.example"})
         self.assertEqual(estado, 403)
+        # Otra web del mismo sitio o de otro, según el navegador (Sec-Fetch-Site)
+        estado, _, _ = self.pedir("POST", "/api/pendientes", {"titulo": "x"}, cookie=cookie, cabeceras={"Sec-Fetch-Site": "same-site"})
+        self.assertEqual(estado, 403)
+        self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie, cabeceras={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie, cabeceras={"Sec-Fetch-Site": "same-origin"})[0], 200)
+
+    def test_solo_responde_a_sus_nombres(self) -> None:
+        # Una web con un nombre que apunta a 127.0.0.1 (DNS rebinding) no llega a Timón.
+        self.assertEqual(self.pedir("GET", "/", cabeceras={"Host": "malo.example"})[0], 421)
+        self.assertEqual(self.pedir("POST", "/api/entrar", {"clave": "x"}, cabeceras={"Host": f"malo.example:{self.puerto}"})[0], 421)
+        self.assertEqual(self.pedir("GET", "/salud", cabeceras={"Host": f"localhost:{self.puerto}"})[0], 200)
 
     def test_pendientes_por_escritura_rapida(self) -> None:
         cookie = self.entrar()
@@ -123,24 +145,78 @@ class Web(unittest.TestCase):
         self.assertEqual(self.pedir("POST", "/api/unidades/sshd.service/reiniciar", cookie=cookie)[0], 404)
         self.assertEqual(self.pedir("GET", "/api/repos/tienda/diff?ruta=/etc/passwd", cookie=cookie)[0], 404)
 
-    def test_claude_solo_desde_casa(self) -> None:
-        cookie = self.entrar()
+    def resumen_claude(self, cookie: str) -> dict[str, object]:
         estado, _, cuerpo = self.pedir("GET", "/api/claude", cookie=cookie)
         self.assertEqual(estado, 200)
-        datos = json.loads(cuerpo)
-        self.assertTrue(datos["resumen"]["disponible"])
-        self.assertTrue(datos["resumen"]["aqui"])
-        # Por un túnel público (Cloudflare) no se aceptan encargos, aunque haya sesión.
-        estado, _, cuerpo = self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=cookie,
-                                       cabeceras={"CF-Connecting-IP": "203.0.113.9"})
+        return json.loads(cuerpo)["resumen"]
+
+    def test_claude_pide_su_propia_clave_y_solo_desde_casa(self) -> None:
+        cookie = self.entrar()
+        resumen = self.resumen_claude(cookie)
+        self.assertTrue(resumen["disponible"] and resumen["aqui"] and resumen["clave"])
+        self.assertEqual(resumen["desbloqueo"], 0)
+        # Con sesión pero sin la clave de Claude, no.
+        self.assertEqual(self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=cookie)[0], 403)
+        # Por un túnel público (Cloudflare) tampoco, ni con la clave buena.
+        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "clave_claude": CLAVE_CLAUDE}, cookie=cookie,
+                                  cabeceras={"CF-Connecting-IP": "203.0.113.9"})
         self.assertEqual(estado, 403)
-        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=cookie,
+        # La IP buena es la última de X-Forwarded-For: las anteriores las puede inventar el cliente.
+        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "clave_claude": CLAVE_CLAUDE}, cookie=cookie,
+                                  cabeceras={"X-Forwarded-For": "100.101.102.103, 8.8.4.4"})
+        self.assertEqual(estado, 403)
+        # Con la clave, sí (queda en cola: aquí no corre el trabajador), y la sesión queda desbloqueada un rato.
+        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "clave_claude": CLAVE_CLAUDE}, cookie=cookie)
+        self.assertEqual(estado, 201)
+        self.assertGreater(self.resumen_claude(cookie)["desbloqueo"], 200)
+        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "otra cosa"}, cookie=cookie,
                                   cabeceras={"X-Forwarded-For": "100.101.102.103"})
-        self.assertEqual(estado, 201)  # Tailscale: se acepta (queda en cola: aquí no corre el trabajador)
-        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "aviso": "no-existe"}, cookie=cookie)
-        self.assertEqual(estado, 400)
-        estado, _, _ = self.pedir("GET", "/api/claude/999", cookie=cookie)
-        self.assertEqual(estado, 404)
+        self.assertEqual(estado, 201)  # Tailscale: se acepta
+        self.assertEqual(self.pedir("POST", "/api/claude", {"texto": "hola", "aviso": "no-existe"}, cookie=cookie)[0], 400)
+        self.assertEqual(self.pedir("GET", "/api/claude/999", cookie=cookie)[0], 404)
+        # Otra sesión no hereda el desbloqueo.
+        self.assertEqual(self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=self.entrar())[0], 403)
+        # «Bloquear encargos» vuelve a pedir la clave.
+        self.assertEqual(self.pedir("POST", "/api/claude/bloquear", cookie=cookie)[0], 200)
+        self.assertEqual(self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=cookie)[0], 403)
+        bitacora = json.loads(self.pedir("GET", "/api/bitacora", cookie=cookie)[2])["eventos"]
+        encargo = next(e for e in bitacora if e["tipo"] == "claude")
+        self.assertEqual(encargo["detalle"]["ip"], "100.101.102.103")
+        self.timon.almacen.ejecutar("UPDATE encargos SET estado = 'cancelado'")
+
+    def test_clave_de_claude_mala_cierra_la_sesion_y_bloquea(self) -> None:
+        try:
+            for _ in range(3):
+                cookie = self.entrar()
+                estado, cabeceras, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "clave_claude": "no-es-esta"}, cookie=cookie)
+                self.assertEqual(estado, 401)
+                self.assertIn("Max-Age=0", cabeceras["set-cookie"])
+                self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie)[0], 401)
+            # Tres fallos en una hora: bloqueado, ni con la clave buena.
+            cookie = self.entrar()
+            self.assertTrue(self.resumen_claude(cookie)["bloqueado"])
+            estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "clave_claude": CLAVE_CLAUDE}, cookie=cookie)
+            self.assertEqual(estado, 423)
+            bitacora = json.loads(self.pedir("GET", "/api/bitacora?nivel=critico", cookie=cookie)[2])["eventos"]
+            self.assertTrue(any("Clave de Claude incorrecta" in e["texto"] for e in bitacora))
+        finally:
+            self.timon.almacen.ejecutar("DELETE FROM intentos_claude")
+
+    def test_sin_clave_de_claude_no_hay_encargos(self) -> None:
+        from timon import rutas
+
+        fichero = rutas.fichero_clave_claude()
+        guardada = fichero.read_text()
+        fichero.unlink()
+        try:
+            cookie = self.entrar()
+            self.assertFalse(self.resumen_claude(cookie)["clave"])
+            estado, _, cuerpo = self.pedir("POST", "/api/claude", {"texto": "hola", "clave_claude": "lo-que-sea"}, cookie=cookie)
+            self.assertEqual(estado, 403)
+            self.assertIn("clave-claude", json.loads(cuerpo)["error"])
+        finally:
+            fichero.write_text(guardada)
+            fichero.chmod(0o600)
 
     def test_estaticos_y_rutas_de_la_web(self) -> None:
         estado, cabeceras, cuerpo = self.pedir("GET", "/codigo")
@@ -160,6 +236,12 @@ class Web(unittest.TestCase):
     def test_primera_clave_solo_desde_el_equipo(self) -> None:
         estado, _, _ = self.pedir("POST", "/api/clave", {"nueva": "otra-clave-larga"}, cabeceras={"CF-Connecting-IP": "1.1.1.1"})
         self.assertEqual(estado, 401)
+
+    def test_clave_nueva_del_panel_exigente(self) -> None:
+        cookie = self.entrar()
+        for nueva in ("corta", "aaaaaaaaaaaaaaaaaaaa", CLAVE_CLAUDE):
+            estado, _, _ = self.pedir("POST", "/api/clave", {"actual": "clave-de-prueba", "nueva": nueva}, cookie=cookie)
+            self.assertEqual(estado, 400, nueva)
 
 
 if __name__ == "__main__":

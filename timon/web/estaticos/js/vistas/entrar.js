@@ -40,10 +40,10 @@ export function Entrar({ alEntrar }) {
         : html`<form onSubmit=${enviar} class="hoja" style=${{ padding: "24px" }}>
           <label for="clave">${crear ? "Elige una clave" : "Clave"}</label>
           <input id="clave" class="entrada" type="password" autocomplete=${crear ? "new-password" : "current-password"} autofocus required
-            minlength=${crear ? 10 : undefined} value=${clave} onInput=${(e) => setClave(e.target.value)} />
+            minlength=${crear ? 16 : undefined} value=${clave} onInput=${(e) => setClave(e.target.value)} />
           ${crear && html`<label for="repetida">Repítela</label>
             <input id="repetida" class="entrada" type="password" autocomplete="new-password" required value=${repetida} onInput=${(e) => setRepetida(e.target.value)} />
-            <p class="entrar__nota">Al menos 10 caracteres. Desde aquí se pueden reiniciar contenedores y servicios, así que mejor una frase larga.</p>`}
+            <p class="entrar__nota">Al menos 16 caracteres y difícil de adivinar. Desde aquí se pueden reiniciar contenedores y servicios, así que mejor una frase larga.</p>`}
           <p class="entrar__error" role="alert">${error}</p>
           <button type="submit" class="boton boton--primario" disabled=${enviando || !clave}>${crear ? "Crear clave y entrar" : "Entrar"}</button>
         </form>`}

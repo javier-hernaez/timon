@@ -25,6 +25,9 @@ escuchar = "127.0.0.1:8040"
 proyectos = "~/work"          # carpeta con un repo por subcarpeta
 fetch_minutos = 30            # git fetch automático en segundo plano; 0 = nunca
 github = true                 # PR y CI con la orden gh (necesita gh auth login)
+# Nombres por los que se entra si Timón está detrás de un túnel o un proxy. Las
+# peticiones con otro nombre en Host se rechazan (protege del DNS rebinding).
+# dominios = ["timon.ejemplo.com"]
 # centinela = "~/.local/share/centinela/centinela.db"
 # centinela_apps = "~/.config/centinela/apps"
 # centinela_url = "https://centinela.ejemplo.com"
@@ -60,12 +63,17 @@ cambios_horas = 24            # avisar de cambios sin commitear más antiguos qu
 # esfuerzo = ""                 # low, medium, high, xhigh o max
 # minutos = 60                  # tiempo máximo por encargo
 # desde_internet = false        # pedir encargos entrando por Cloudflare u otro túnel público
+# desbloqueo_minutos = 5        # tras escribir la clave de Claude, cuánto vale sin volver a pedirla (0 = siempre)
+#
+# Los encargos necesitan además su propia clave, que solo se crea en la terminal
+# de este equipo: python3 -m timon clave-claude
 #
 # Aviso al reiniciar un servicio delicado desde el panel:
 # [unidad."sesiones-remotas.service"]
 # aviso = "Corta las sesiones remotas abiertas."
 """
 
+_DOMINIO_VALIDO = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:\d{1,5})?$")
 _ID_VALIDO = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
@@ -126,6 +134,8 @@ class Config:
     claude_minutos: int = 60
     claude_aparte: bool = True
     claude_desde_internet: bool = False
+    claude_desbloqueo_minutos: int = 5
+    dominios: list[str] = field(default_factory=list)
     apps: list[AppConfig] = field(default_factory=list)
     origen: Path | None = None
 
@@ -217,6 +227,10 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
     config.unidades_sistema = _lista(general.get("unidades_sistema"), "unidades_sistema")
     config.unidades_usuario = _lista(general.get("unidades"), "unidades")
     config.interfaz_red = _texto(general.get("interfaz_red"), "interfaz_red")
+    config.dominios = [d.strip().lower() for d in _lista(general.get("dominios"), "dominios")]
+    for dominio in config.dominios:
+        if not _DOMINIO_VALIDO.match(dominio):
+            raise ErrorConfig(f"«{dominio}» no es un nombre válido en dominios (solo el nombre, sin https:// ni ruta)")
     config.discos = _lista(general.get("discos"), "discos") or ["/"]
     config.publicos = bool(general.get("comprobar_publicos", True))
 
@@ -241,6 +255,7 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
     config.claude_minutos = max(5, int(claude.get("minutos", 60)))
     config.claude_aparte = bool(claude.get("aparte", True))
     config.claude_desde_internet = bool(claude.get("desde_internet", False))
+    config.claude_desbloqueo_minutos = min(max(int(claude.get("desbloqueo_minutos", 5)), 0), 30)
 
     for nombre, ajustes in (datos.get("unidad") or {}).items():
         if isinstance(ajustes, dict) and ajustes.get("aviso"):

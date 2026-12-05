@@ -3,7 +3,7 @@ import { html, useEffect, useRef, useState } from "../preact.js";
 import { Icono } from "../iconos.js";
 import { api, cargarClaude, ir, useEstado } from "../almacen.js";
 import { BotonAccion, Monograma, Tiempo, Vacio, appPorId, confirmar, useAccion } from "../componentes/comun.js";
-import { Formato, SelectorModo, pedirAClaude } from "../componentes/claude.js";
+import { AvisoClaveClaude, CampoClaveClaude, Formato, SelectorModo, pedirAClaude, puedeEncargar, trasEncargar } from "../componentes/claude.js";
 import { duracion } from "../formato.js";
 
 export const ESTADOS = {
@@ -94,17 +94,22 @@ function iconoHerramienta(nombre) {
 }
 
 function Seguir({ encargo, alEnviar }) {
+  const { claude } = useEstado();
   const [texto, setTexto] = useState("");
   const [modo, setModo] = useState(encargo.modo);
+  const [clave, setClave] = useState("");
   const [ocupado, lanzar] = useAccion();
   useEffect(() => setModo(encargo.modo), [encargo.id]);
   if (!encargo.sesion) return null;
   const enviar = (e) => {
     e.preventDefault();
-    if (!texto.trim()) return;
+    if (!texto.trim() || !puedeEncargar(claude)) return;
     lanzar("seguir", async () => {
-      await api(`/api/claude/${encargo.id}/seguir`, { metodo: "POST", cuerpo: { texto: texto.trim(), modo } });
+      await trasEncargar(api(`/api/claude/${encargo.id}/seguir`, {
+        metodo: "POST", cuerpo: { texto: texto.trim(), modo, clave_claude: clave || undefined },
+      }));
       setTexto("");
+      setClave("");
       alEnviar();
     });
   };
@@ -112,9 +117,11 @@ function Seguir({ encargo, alEnviar }) {
     <textarea class="entrada claude-entrada" rows="2" value=${texto} onInput=${(e) => setTexto(e.target.value)} maxlength="8000"
       placeholder=${encargo.estado === "hecho" ? "¿Algo más? Por ejemplo: ahora súbelo y comprueba el CI" : "Dile cómo seguir"}
       aria-label="Mensaje para Claude" onKeyDown=${(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) enviar(e); }}></textarea>
+    <${CampoClaveClaude} claude=${claude} valor=${clave} setValor=${setClave} />
+    <${AvisoClaveClaude} claude=${claude} />
     <div class="seguir__pie">
       <${SelectorModo} modo=${modo} setModo=${setModo} />
-      <${BotonAccion} tipo="submit" clase="boton--primario" icono="claude" ocupado=${ocupado === "seguir"} deshabilitado=${!texto.trim()}>Enviar<//>
+      <${BotonAccion} tipo="submit" clase="boton--primario" icono="claude" ocupado=${ocupado === "seguir"} deshabilitado=${!texto.trim() || !puedeEncargar(claude)}>Enviar<//>
     </div>
   </form>`;
 }
@@ -205,6 +212,8 @@ export function Claude() {
         <p class="cabecera__texto">Encargos a Claude Code en este equipo: mira o arregla lo que falla y te cuenta qué ha hecho.</p>
       </div>
       <div class="cabecera__acciones">
+        ${claude?.desbloqueo > 0 && html`<button type="button" class="boton boton--plano boton--pequeno" title="Pedir otra vez la clave de Claude en el próximo encargo"
+          onClick=${() => api("/api/claude/bloquear", { metodo: "POST" }).then(() => cargarClaude())}><${Icono} nombre="candado" />Bloquear encargos</button>`}
         ${claude?.disponible
           ? html`<button type="button" class="boton boton--primario" onClick=${() => pedirAClaude({})}><${Icono} nombre="claude" />Nuevo encargo</button>`
           : claude && html`<span class="chip chip--aviso">No encuentro la orden claude en este equipo</span>`}
