@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from . import atencion, bitacora, catalogo
 from .almacen import Almacen
+from .claude import Claude, ErrorEncargo
 from .config import Config
 from .fuentes import Fuente
 from .fuentes import git as fgit
@@ -185,6 +186,7 @@ class Timon:
         self._fuente_git = fgit.FuenteGit(config.proyectos, config.repos_extra, config.fetch_minutos)
         self.planificador = Planificador(fuentes if fuentes is not None else self._fuentes(), self.estado,
                                          self._al_terminar)
+        self.claude = Claude(config, almacen, self.estado.emitir, self.contexto_claude)
 
     # ------------------------------------------------------------ montaje
     def _fuentes(self) -> list[Fuente]:
@@ -230,11 +232,13 @@ class Timon:
             threading.Thread(target=self.docker.escuchar, args=(self._evento_docker, self._parar),
                              name="eventos-docker", daemon=True).start()
         threading.Thread(target=self._mantenimiento, name="mantenimiento", daemon=True).start()
+        self.claude.iniciar()
         self.almacen.anotar("info", "timon", "Timón ha arrancado")
 
     def parar(self) -> None:
         self._parar.set()
         self.planificador.parar()
+        self.claude.parar()
 
     def _evento_docker(self, evento: dict[str, Any]) -> None:
         if evento.get("Action", "").split(":")[0] in ("start", "die", "stop", "restart", "destroy", "create",
@@ -478,6 +482,45 @@ class Timon:
             "bajada": red.get("bajada"),
             "subida": red.get("subida"),
         }
+
+    def contexto_claude(self, datos: dict[str, Any]) -> dict[str, Any]:
+        """Lo que Timón sabe del aviso, la app o el repo de un encargo, escrito para Claude."""
+        publico = self.estado.publico or {}
+        aviso = None
+        if datos.get("aviso"):
+            aviso = next((a for a in publico.get("atencion", []) if a["id"] == datos["aviso"]), None)
+            if not aviso:
+                raise ErrorEncargo("Ese aviso ya no está: puede que se haya arreglado solo.")
+        app_id = (aviso or {}).get("app") or datos.get("app")
+        app = next((a for a in self.apps if a["id"] == app_id), None)
+        if datos.get("app") and not app:
+            raise ErrorEncargo("No conozco esa app.")
+        repo = self.repo(datos["repo"]) if datos.get("repo") else None
+        if datos.get("repo") and not repo:
+            raise ErrorEncargo("No conozco ese repo.")
+        if not repo and app and app.get("repo"):
+            repo = self.repo(app["repo"])
+        lineas: list[str] = []
+        if aviso:
+            nivel = {"critico": "problema", "aviso": "aviso", "info": "información"}.get(aviso["nivel"], aviso["nivel"])
+            lineas.append(f"Timón muestra este {nivel}: {aviso['titulo']}")
+            if aviso.get("detalle"):
+                lineas.append(aviso["detalle"])
+            if aviso.get("enlace"):
+                lineas.append(f"Enlace: {aviso['enlace']}")
+        if app:
+            lineas.append(f"App: {app['nombre']} (id «{app['id']}» en Timón)")
+            for clave, texto in (("url", "Dirección pública"), ("local", "Dirección local"), ("docker", "Proyecto de Compose")):
+                if app.get(clave):
+                    lineas.append(f"- {texto}: {app[clave]}")
+            if app.get("contenedores"):
+                lineas.append(f"- Contenedores: {', '.join(app['contenedores'])}")
+            if app.get("unidades"):
+                lineas.append(f"- Servicios systemd: {', '.join(app['unidades'])}")
+        if repo:
+            lineas.append(f"Repo: {repo['ruta']} (rama {repo.get('rama') or '?'})")
+        return {"titulo": aviso["titulo"] if aviso else None, "texto": "\n".join(lineas) or None, "app": app["id"] if app else None,
+                "aviso": aviso["id"] if aviso else None}
 
     def repo(self, nombre: str) -> dict[str, Any] | None:
         datos = (self.estado.instantanea().get("git") or {}).get("datos") or {}

@@ -35,6 +35,7 @@ export function leerRuta() {
   const partes = url.pathname.split("/").filter(Boolean);
   return {
     vista: partes[0] || "inicio",
+    encargo: partes[0] === "claude" && /^\d+$/.test(partes[1] || "") ? Number(partes[1]) : null,
     app: url.searchParams.get("app"),
     repo: url.searchParams.get("repo"),
   };
@@ -146,6 +147,12 @@ export async function cargarEstado() {
   return pidiendo;
 }
 
+export async function cargarClaude() {
+  const datos = await api("/api/claude");
+  cambiar({ claude: datos.resumen, encargos: datos.encargos });
+  return datos;
+}
+
 export async function cargarMetricas(horas = 24) {
   const datos = await api(`/api/metricas?horas=${horas}`);
   cambiar({ metricas: datos.vivas, historial: datos.historial });
@@ -179,9 +186,14 @@ export function conectar() {
   fuente.addEventListener("hola", () => {
     cambiar({ conectado: true });
     cargarEstado();
+    cargarClaude().catch(() => {});
   });
   fuente.addEventListener("estado", () => cargarEstado());
   fuente.addEventListener("metricas", (e) => cambiar({ metricas: JSON.parse(e.data) }));
+  fuente.addEventListener("claude", (e) => {
+    const evento = JSON.parse(e.data);
+    cambiar({ claude: { ...(estado.claude || {}), ...evento.resumen }, claudeEvento: evento });
+  });
   fuente.addEventListener("bitacora", (e) => {
     const evento = JSON.parse(e.data);
     cambiar({ ultimoEvento: evento });

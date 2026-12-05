@@ -23,6 +23,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import __version__, rutas
+from ..claude import ErrorEncargo
 from ..fuentes import docker as fdocker
 from ..fuentes import git as fgit
 from ..fuentes import systemd as fsystemd
@@ -49,6 +50,7 @@ CABECERAS_SEGURIDAD = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     "Cross-Origin-Opener-Policy": "same-origin",
 }
+REDES_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COMPRIMIBLES = ("application/json", "text/", "application/javascript", "image/svg+xml", "application/manifest+json")
 
 
@@ -186,6 +188,11 @@ class Api:
         r("POST", "/api/silencios", Api.silenciar)
         r("DELETE", r"/api/silencios/(?P<id>.+)", Api.quitar_silencio)
         r("GET", "/api/bitacora", Api.bitacora)
+        r("GET", "/api/claude", Api.claude)
+        r("POST", "/api/claude", Api.encargar)
+        r("GET", r"/api/claude/(?P<id>\d+)", Api.encargo)
+        r("POST", r"/api/claude/(?P<id>\d+)/seguir", Api.seguir_encargo)
+        r("POST", r"/api/claude/(?P<id>\d+)/cancelar", Api.cancelar_encargo)
         r("GET", "/api/preferencias", Api.preferencias)
         r("PUT", "/api/preferencias", Api.guardar_preferencias)
 
@@ -468,6 +475,70 @@ class Api:
             actuales["favoritas"] = favoritas[:60]
         self.timon.almacen.recordar("preferencias", actuales)
         return Respuesta(actuales)
+
+    # ---------------------------------------------------------------- Claude
+    def _red_de_confianza(self, peticion: Peticion) -> bool:
+        """El propio equipo, la red de casa o Tailscale; no lo que llega por un túnel público."""
+        if self.timon.config.claude_desde_internet or peticion.es_local:
+            return True
+        try:
+            ip = ipaddress.ip_address(peticion.ip)
+        except ValueError:
+            return False
+        if ip.is_loopback or ip.is_private and not ip.is_global:
+            return not peticion.cabeceras.get("CF-Connecting-IP")
+        return any(ip in red for red in REDES_TAILSCALE)
+
+    def _poder_encargar(self, peticion: Peticion) -> None:
+        if not self._red_de_confianza(peticion):
+            raise ErrorHTTP(403, "Por seguridad, a Claude solo se le pueden pedir cosas desde casa o por Tailscale. "
+                                 "Se puede cambiar con desde_internet = true en [claude].")
+
+    def claude(self, peticion: Peticion) -> Respuesta:
+        resumen = self.timon.claude.resumen()
+        resumen["aqui"] = self._red_de_confianza(peticion)
+        return Respuesta({"resumen": resumen, "encargos": self.timon.claude.lista()})
+
+    def _id_encargo(self, peticion: Peticion) -> int:
+        return int(peticion.parametros["id"])
+
+    def encargo(self, peticion: Peticion) -> Respuesta:
+        ident = self._id_encargo(peticion)
+        desde = peticion.consulta.get("desde", "")
+        encargo = self.timon.claude.obtener(ident, pasos=not desde.isdigit())
+        if not encargo:
+            raise ErrorHTTP(404, "Ese encargo no existe.")
+        if desde.isdigit():
+            encargo["pasos"] = self.timon.claude.pasos(ident, int(desde))
+            encargo["parcial"] = True
+        return Respuesta(encargo)
+
+    def encargar(self, peticion: Peticion) -> Respuesta:
+        self._poder_encargar(peticion)
+        cuerpo = peticion.json()
+        datos = {k: cuerpo.get(k) for k in ("texto", "modo", "aviso", "app", "repo") if cuerpo.get(k) is not None}
+        for clave in ("aviso", "app", "repo", "modo"):
+            if clave in datos and (not isinstance(datos[clave], str) or len(datos[clave]) > 300):
+                raise ErrorHTTP(400, f"«{clave}» no es válido.")
+        try:
+            return Respuesta(self.timon.claude.encargar(datos), 201)
+        except ErrorEncargo as error:
+            raise ErrorHTTP(409 if "esperando" in str(error) else 400, str(error)) from error
+
+    def seguir_encargo(self, peticion: Peticion) -> Respuesta:
+        self._poder_encargar(peticion)
+        cuerpo = peticion.json()
+        try:
+            return Respuesta(self.timon.claude.seguir(self._id_encargo(peticion),
+                                                     {"texto": cuerpo.get("texto"), "modo": cuerpo.get("modo")}))
+        except ErrorEncargo as error:
+            raise ErrorHTTP(409, str(error)) from error
+
+    def cancelar_encargo(self, peticion: Peticion) -> Respuesta:
+        try:
+            return Respuesta(self.timon.claude.cancelar(self._id_encargo(peticion)))
+        except ErrorEncargo as error:
+            raise ErrorHTTP(404, str(error)) from error
 
     # ------------------------------------------------------------------ SSE
     def eventos(self, manejador: "Manejador", peticion: Peticion) -> None:

@@ -2,7 +2,7 @@
 import { html, render, useEffect, useState } from "./preact.js";
 import { Icono, Simbolo } from "./iconos.js";
 import {
-  api, aplicarTema, avisar, cambiar, cargarEstado, cargarMetricas, conectar, desconectar, estado, guardarPreferenciaLocal,
+  api, aplicarTema, avisar, cambiar, cargarClaude, cargarEstado, cargarMetricas, conectar, desconectar, estado, guardarPreferenciaLocal,
   ir, preferenciasLocales, useEstado,
 } from "./almacen.js";
 import { Confirmacion, Dialogo, Tostadas, useAccion, BotonAccion } from "./componentes/comun.js";
@@ -16,14 +16,16 @@ import { Servicios } from "./vistas/servicios.js";
 import { Pendientes } from "./vistas/pendientes.js";
 import { Servidor } from "./vistas/servidor.js";
 import { Bitacora } from "./vistas/bitacora.js";
+import { Claude } from "./vistas/claude.js";
+import { DialogoClaude } from "./componentes/claude.js";
 import { Entrar } from "./vistas/entrar.js";
 import { duracion, hace, porcentaje } from "./formato.js";
 
-const COMPONENTES = { inicio: Inicio, apps: Apps, codigo: Codigo, servicios: Servicios, pendientes: Pendientes, servidor: Servidor, bitacora: Bitacora };
+const COMPONENTES = { inicio: Inicio, apps: Apps, codigo: Codigo, servicios: Servicios, pendientes: Pendientes, servidor: Servidor, bitacora: Bitacora, claude: Claude };
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // Números junto a cada sección de la navegación.
-function cuentas(datos) {
+function cuentas(datos, claude) {
   if (!datos) return {};
   const at = datos.atencion;
   const criticos = at.filter((a) => a.nivel === "critico").length;
@@ -38,6 +40,7 @@ function cuentas(datos) {
     codigo: repos ? { n: repos, tono: "aviso" } : null,
     servicios: caidasServicios ? { n: caidasServicios, tono: "critico" } : null,
     pendientes: datos.pendientes.vencidos ? { n: datos.pendientes.vencidos, tono: "aviso" } : datos.pendientes.abiertos ? { n: datos.pendientes.abiertos } : null,
+    claude: claude?.trabajando ? { n: 1 + (claude.en_cola || 0), tono: "info" } : null,
     servidor: at.some((a) => a.categoria === "servidor" && a.nivel !== "info") ? { n: at.filter((a) => a.categoria === "servidor" && a.nivel !== "info").length, tono: "aviso" } : null,
   };
 }
@@ -52,8 +55,8 @@ function enlaceVista(id) {
 }
 
 function Riel() {
-  const { ruta, datos, conectado, metricas } = useEstado();
-  const c = cuentas(datos);
+  const { ruta, datos, conectado, metricas, claude } = useEstado();
+  const c = cuentas(datos, claude);
   const m = metricas || {};
   return html`<nav class="riel" aria-label="Secciones">
     <a class="marca" href="/" onClick=${(e) => { e.preventDefault(); ir("/"); }}><${Simbolo} /><span class="marca__nombre">Timón</span></a>
@@ -98,8 +101,8 @@ function BarraMovil() {
 const PESTANAS = ["inicio", "apps", "codigo", "pendientes"];
 
 function Pestanas() {
-  const { ruta, datos } = useEstado();
-  const c = cuentas(datos);
+  const { ruta, datos, claude } = useEstado();
+  const c = cuentas(datos, claude);
   const enMas = !PESTANAS.includes(ruta.vista);
   return html`<nav class="pestanas" aria-label="Secciones">
     ${PESTANAS.map((id) => {
@@ -110,15 +113,15 @@ function Pestanas() {
       </a>`;
     })}
     <button type="button" class="pestana" aria-current=${enMas ? "page" : undefined} onClick=${() => cambiar({ mas: true })}>
-      <${Icono} nombre="menu" />Más<${Cuenta} c=${c.servicios || c.servidor} />
+      <${Icono} nombre="menu" />Más<${Cuenta} c=${c.claude || c.servicios || c.servidor} />
     </button>
   </nav>`;
 }
 
 function HojaMas() {
-  const { mas, datos } = useEstado();
+  const { mas, datos, claude } = useEstado();
   if (!mas) return null;
-  const c = cuentas(datos);
+  const c = cuentas(datos, claude);
   const cerrar = () => cambiar({ mas: false });
   return html`<${Dialogo} alCerrar=${cerrar} etiqueta="Más secciones">
     <div class="nav">
@@ -141,7 +144,7 @@ function Ayuda() {
     [[MAC ? "⌘" : "Ctrl", "K"], "Buscar apps, repos, registros y acciones"],
     [["/"], "Buscar también"],
     [["g", "i"], "Ir a Inicio"], [["g", "a"], "Ir a Apps"], [["g", "c"], "Ir a Código"], [["g", "s"], "Ir a Servicios"],
-    [["g", "p"], "Ir a Pendientes"], [["g", "v"], "Ir a Servidor"], [["g", "b"], "Ir a Bitácora"],
+    [["g", "p"], "Ir a Pendientes"], [["g", "v"], "Ir a Servidor"], [["g", "b"], "Ir a Bitácora"], [["g", "l"], "Ir a Claude"],
     [["n"], "Nuevo pendiente"], [["r"], "Volver a comprobarlo todo"], [["Esc"], "Cerrar paneles y diálogos"],
   ];
   return html`<${Dialogo} alCerrar=${cerrar} etiqueta="Atajos de teclado">
@@ -289,6 +292,7 @@ function Marco() {
     ${datos && ruta.app && html`<${PanelApp} id=${ruta.app} />`}
     ${datos && ruta.repo && html`<${PanelRepo} nombre=${ruta.repo} />`}
     <${VisorRegistros} />
+    <${DialogoClaude} />
     <${Paleta} />
     <${Ajustes} />
     <${Ayuda} />
@@ -308,6 +312,7 @@ async function alEntrar() {
   }
   await cargarEstado();
   cargarMetricas().catch(() => {});
+  cargarClaude().catch(() => {});
   conectar();
 }
 

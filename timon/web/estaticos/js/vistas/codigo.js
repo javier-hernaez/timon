@@ -4,6 +4,7 @@ import { Icono } from "../iconos.js";
 import { api, avisar, cargarEstado, conParametro, ir, useEstado } from "../almacen.js";
 import { BotonAccion, Chip, Monograma, Panel, Punto, Tiempo, Vacio, useAccion } from "../componentes/comun.js";
 import { Diff } from "../componentes/acciones.js";
+import { BotonClaude } from "../componentes/claude.js";
 import { fecha, hace, plural } from "../formato.js";
 
 function pendienteDe(repo) {
@@ -171,7 +172,8 @@ export function PanelRepo({ nombre }) {
   const enlaces = html`
     ${repo.github && html`<a class="boton boton--pequeno" href=${`https://github.com/${repo.github}`} target="_blank" rel="noopener"><${Icono} nombre="pr" />${repo.github}</a>`}
     ${!repo.sin_remoto && html`<${BotonAccion} clase="boton--pequeno" icono="traer" ocupado=${ocupado === "fetch"} onClick=${fetch}>git fetch<//>`}
-    ${app && html`<a class="boton boton--pequeno" href=${conParametro("app", app.id)} onClick=${(e) => { e.preventDefault(); ir(conParametro("app", app.id)); }}>App ${app.nombre}</a>`}`;
+    ${app && html`<a class="boton boton--pequeno" href=${conParametro("app", app.id)} onClick=${(e) => { e.preventDefault(); ir(conParametro("app", app.id)); }}>App ${app.nombre}</a>`}
+    <${BotonClaude} repo=${repo.nombre} />`;
 
   return html`<${Panel} titulo=${repo.nombre} etiqueta=${`Repo ${repo.nombre}`} alCerrar=${cerrar}
     cabecera=${html`<${Monograma} app=${app} tamano="l" />`}

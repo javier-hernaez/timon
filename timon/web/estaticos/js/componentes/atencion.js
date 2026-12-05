@@ -3,6 +3,7 @@ import { html, useState } from "../preact.js";
 import { Icono } from "../iconos.js";
 import { api, avisar, cambiar, cargarEstado, estado } from "../almacen.js";
 import { BotonDeAccion } from "./acciones.js";
+import { BotonClaude, pedirAClaude } from "./claude.js";
 import { Dialogo, Menu, Monograma, OpcionMenu, Tiempo, Vacio, appPorId } from "./comun.js";
 import { plural } from "../formato.js";
 
@@ -35,6 +36,7 @@ function MenuSilencio({ aviso }) {
     <${OpcionMenu} icono="calendario" onClick=${() => silenciar(aviso, "semana")}>Una semana<//>
     <${OpcionMenu} icono="silenciar" onClick=${() => silenciar(aviso, "cambio")}>Hasta que cambie<//>
     ${aviso.categoria !== "pendiente" && html`<${OpcionMenu} icono="pendientes" onClick=${() => convertir(aviso)}>Convertir en pendiente<//>`}
+    ${estado.claude?.disponible && html`<${OpcionMenu} icono="claude" onClick=${() => pedirAClaude({ aviso: aviso.id, titulo: aviso.titulo, app: aviso.app })}>Pedir a Claude<//>`}
   <//>`;
 }
 
@@ -64,6 +66,7 @@ export function Aviso({ aviso }) {
     <div class="aviso__acciones">
       ${aviso.acciones.map((accion, i) => html`<${BotonDeAccion} key=${i} accion=${accion} />`)}
       <${Enlace} aviso=${aviso} />
+      ${aviso.categoria !== "pendiente" && html`<${BotonClaude} aviso=${aviso} plano=${true} />`}
       <${MenuSilencio} aviso=${aviso} />
     </div>
   </li>`;

@@ -74,6 +74,37 @@ ESQUEMA = [
         valor TEXT NOT NULL
     );
     """,
+    # 2: encargos a Claude Code
+    """
+    CREATE TABLE encargos (
+        id          INTEGER PRIMARY KEY,
+        titulo      TEXT NOT NULL,
+        app         TEXT,
+        aviso       TEXT,
+        modo        TEXT NOT NULL,
+        estado      TEXT NOT NULL,
+        sesion      TEXT,
+        creado      INTEGER NOT NULL,
+        actualizado INTEGER NOT NULL,
+        empezado    INTEGER,
+        resumen     TEXT,
+        coste       REAL NOT NULL DEFAULT 0,
+        duracion    INTEGER NOT NULL DEFAULT 0,
+        pid         INTEGER,
+        leido       INTEGER NOT NULL DEFAULT 0,
+        cancelado   INTEGER NOT NULL DEFAULT 0,
+        pendiente   TEXT
+    );
+    CREATE TABLE encargo_pasos (
+        id      INTEGER PRIMARY KEY,
+        encargo INTEGER NOT NULL REFERENCES encargos (id) ON DELETE CASCADE,
+        ts      INTEGER NOT NULL,
+        tipo    TEXT NOT NULL,
+        texto   TEXT NOT NULL,
+        detalle TEXT
+    );
+    CREATE INDEX encargo_pasos_encargo ON encargo_pasos (encargo, id);
+    """,
 ]
 
 DIAS_BITACORA = 120

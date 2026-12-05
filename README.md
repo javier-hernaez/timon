@@ -68,6 +68,24 @@ fecha de mañana. Entiende `hoy`, `mañana`, `pasado mañana`, `el viernes`,
 `15/12`, `en 3 días` y `la semana que viene`. Los vencidos y los de hoy salen
 en la portada. Cada app tiene además sus notas.
 
+## Pedir a Claude
+
+Si en el equipo está [Claude Code](https://claude.com/claude-code), cada aviso, app y
+repo tiene un botón «Pedir a Claude». Timón le pasa lo que sabe (el aviso, la app,
+sus contenedores, servicios y repo) y lanza `claude -p` en la carpeta de
+proyectos, con las mismas instrucciones y memoria que cuando lo usas a mano. En la
+sección Claude ves en directo qué lee, qué órdenes ejecuta y qué cambia, y puedes
+seguir hablando con él (cada mensaje reanuda la misma sesión, que también se
+puede abrir en la terminal con `claude --resume`).
+
+- **Arreglar** usa los permisos automáticos de Claude Code: hace lo necesario y su
+  propio control frena lo delicado o irreversible.
+- **Solo mirar** usa el modo plan: investiga y explica, sin cambiar nada.
+
+Trabaja en un encargo a la vez (el resto espera en cola) y como mucho una hora
+por encargo. Con systemd corre en su propio *scope*, fuera de `timon.service`: si
+Timón se reinicia, el trabajo sigue y Timón lo retoma al arrancar.
+
 ## Ponerlo en marcha
 
 ```sh
@@ -138,6 +156,9 @@ Desde Timón se pueden reiniciar contenedores y servicios, así que:
   SHA-256. Tras 5 intentos fallidos desde una IP hay que esperar 15 minutos.
 - Toda petición que cambia algo exige una cabecera propia y el mismo origen,
   y la web se sirve con una CSP sin scripts en línea ni de terceros.
+- A Claude solo se le pueden hacer encargos desde el propio equipo, la red de
+  casa o Tailscale, no a través de un túnel público, aunque haya sesión
+  (`desde_internet = true` en `[claude]` lo cambia).
 - Solo actúa sobre lo que conoce: contenedores que existen, servicios de tu
   usuario y ficheros que aparecen en el `git status`. Solo deja eliminar
   contenedores parados que no son de ningún proyecto.

@@ -52,6 +52,15 @@ cambios_horas = 24            # avisar de cambios sin commitear más antiguos qu
 # favorita = true
 # enlaces = [{ nombre = "Admin", url = "https://tienda.ejemplo.com/admin" }]
 #
+# Encargos a Claude Code (botón «Pedir a Claude»). Usa la orden claude de este equipo.
+# [claude]
+# activo = true
+# carpeta = "~/work"            # donde trabaja; por defecto, la carpeta de proyectos
+# modelo = ""                   # vacío: el que tenga Claude Code por defecto
+# esfuerzo = ""                 # low, medium, high, xhigh o max
+# minutos = 60                  # tiempo máximo por encargo
+# desde_internet = false        # pedir encargos entrando por Cloudflare u otro túnel público
+#
 # Aviso al reiniciar un servicio delicado desde el panel:
 # [unidad."sesiones-remotas.service"]
 # aviso = "Corta las sesiones remotas abiertas."
@@ -109,6 +118,14 @@ class Config:
     discos: list[str] = field(default_factory=lambda: ["/"])
     publicos: bool = True
     avisos: Avisos = field(default_factory=Avisos)
+    claude_activo: bool = True
+    claude_orden: str | None = None
+    claude_carpeta: Path | None = None
+    claude_modelo: str | None = None
+    claude_esfuerzo: str | None = None
+    claude_minutos: int = 60
+    claude_aparte: bool = True
+    claude_desde_internet: bool = False
     apps: list[AppConfig] = field(default_factory=list)
     origen: Path | None = None
 
@@ -209,6 +226,21 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
         temperatura=float(avisos.get("temperatura", 85)),
         cambios_horas=float(avisos.get("cambios_horas", 24)),
     )
+
+    claude = datos.get("claude") or {}
+    if not isinstance(claude, dict):
+        raise ErrorConfig("[claude] tiene que ser una tabla")
+    config.claude_activo = bool(claude.get("activo", True))
+    config.claude_orden = _texto(claude.get("orden"), "claude.orden")
+    config.claude_carpeta = rutas.expandir(claude.get("carpeta")) or config.proyectos
+    config.claude_modelo = _texto(claude.get("modelo"), "claude.modelo")
+    esfuerzo = _texto(claude.get("esfuerzo"), "claude.esfuerzo")
+    if esfuerzo and esfuerzo not in ("low", "medium", "high", "xhigh", "max"):
+        raise ErrorConfig("claude.esfuerzo tiene que ser low, medium, high, xhigh o max")
+    config.claude_esfuerzo = esfuerzo
+    config.claude_minutos = max(5, int(claude.get("minutos", 60)))
+    config.claude_aparte = bool(claude.get("aparte", True))
+    config.claude_desde_internet = bool(claude.get("desde_internet", False))
 
     for nombre, ajustes in (datos.get("unidad") or {}).items():
         if isinstance(ajustes, dict) and ajustes.get("aviso"):

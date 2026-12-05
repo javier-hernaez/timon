@@ -3,6 +3,7 @@ import { html, useEffect, useMemo, useRef, useState } from "../preact.js";
 import { Icono } from "../iconos.js";
 import { api, avisar, cambiar, cargarEstado, conParametro, estado, ir, useEstado } from "../almacen.js";
 import { abrirRegistros } from "./acciones.js";
+import { pedirAClaude } from "./claude.js";
 import { Dialogo, Monograma } from "./comun.js";
 import { host, sinTildes } from "../formato.js";
 
@@ -14,6 +15,7 @@ export const VISTAS = [
   { id: "pendientes", texto: "Pendientes", icono: "pendientes", tecla: "p" },
   { id: "servidor", texto: "Servidor", icono: "servidor", tecla: "v" },
   { id: "bitacora", texto: "Bitácora", icono: "bitacora", tecla: "b" },
+  { id: "claude", texto: "Claude", icono: "claude", tecla: "l" },
 ];
 
 function puntuar(texto, consulta) {
@@ -47,6 +49,7 @@ function opciones(datos) {
   lista.push(
     { grupo: "Acciones", texto: "Volver a comprobarlo todo", icono: "actualizar", hacer: async () => { await api("/api/actualizar", { metodo: "POST", cuerpo: {} }); avisar("Comprobando todo de nuevo…"); } },
     { grupo: "Acciones", texto: "Traer de los remotos (git fetch en todos)", icono: "traer", hacer: async () => { avisar("Consultando los remotos…"); await api("/api/repos/fetch", { metodo: "POST" }); await cargarEstado(); avisar("Remotos consultados."); } },
+    ...(estado.claude?.disponible ? [{ grupo: "Acciones", texto: "Pedir algo a Claude", icono: "claude", hacer: () => pedirAClaude({}) }] : []),
     { grupo: "Acciones", texto: "Ajustes", icono: "ajustes", hacer: () => cambiar({ ajustes: true }) },
     { grupo: "Acciones", texto: "Atajos de teclado", icono: "ayuda", hacer: () => cambiar({ ayuda: true }) },
   );

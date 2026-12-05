@@ -30,7 +30,8 @@ class Web(unittest.TestCase):
         rutas.preparar()
         guardar_clave(rutas.fichero_clave(), "clave-de-prueba")
         almacen = Almacen(rutas.base_de_datos())
-        cls.timon = Timon(config.desde_dict({"general": {"github": False}}), almacen,
+        # Sin la orden claude de verdad: aquí solo se prueba la API, no se lanza nada.
+        cls.timon = Timon(config.desde_dict({"general": {"github": False}, "claude": {"orden": "/bin/true"}}), almacen,
                           fuentes=fuentes_demo(almacen), escuchar_docker=False)
         for nombre in cls.timon.planificador.fuentes:
             cls.timon.planificador._ejecutar(nombre)
@@ -121,6 +122,25 @@ class Web(unittest.TestCase):
         self.assertEqual(self.pedir("POST", "/api/contenedores/tienda-app-1/eliminar", cookie=cookie)[0], 409)
         self.assertEqual(self.pedir("POST", "/api/unidades/sshd.service/reiniciar", cookie=cookie)[0], 404)
         self.assertEqual(self.pedir("GET", "/api/repos/tienda/diff?ruta=/etc/passwd", cookie=cookie)[0], 404)
+
+    def test_claude_solo_desde_casa(self) -> None:
+        cookie = self.entrar()
+        estado, _, cuerpo = self.pedir("GET", "/api/claude", cookie=cookie)
+        self.assertEqual(estado, 200)
+        datos = json.loads(cuerpo)
+        self.assertTrue(datos["resumen"]["disponible"])
+        self.assertTrue(datos["resumen"]["aqui"])
+        # Por un túnel público (Cloudflare) no se aceptan encargos, aunque haya sesión.
+        estado, _, cuerpo = self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=cookie,
+                                       cabeceras={"CF-Connecting-IP": "203.0.113.9"})
+        self.assertEqual(estado, 403)
+        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola"}, cookie=cookie,
+                                  cabeceras={"X-Forwarded-For": "100.101.102.103"})
+        self.assertEqual(estado, 201)  # Tailscale: se acepta (queda en cola: aquí no corre el trabajador)
+        estado, _, _ = self.pedir("POST", "/api/claude", {"texto": "hola", "aviso": "no-existe"}, cookie=cookie)
+        self.assertEqual(estado, 400)
+        estado, _, _ = self.pedir("GET", "/api/claude/999", cookie=cookie)
+        self.assertEqual(estado, 404)
 
     def test_estaticos_y_rutas_de_la_web(self) -> None:
         estado, cabeceras, cuerpo = self.pedir("GET", "/codigo")

@@ -4,6 +4,7 @@ import { Icono } from "../iconos.js";
 import { api, conParametro, estado, ir, useEstado } from "../almacen.js";
 import { Barras, Chip, Monograma, Panel, Punto, TEXTO_ESTADO, Vacio, appPorId } from "../componentes/comun.js";
 import { ListaAtencion } from "../componentes/atencion.js";
+import { BotonClaude } from "../componentes/claude.js";
 import { FilaComprobacion, FilaContenedor, FilaUnidad, Publico } from "../componentes/filas.js";
 import { BitacoraReciente, alternarFavorita, esFavorita } from "../componentes/resumenes.js";
 import { Anotador, ListaPendientes } from "./pendientes.js";
@@ -145,6 +146,7 @@ export function PanelApp({ id }) {
     ${remoto && html`<a class="boton boton--pequeno" href=${remoto.url} target="_blank" rel="noopener"><${Icono} nombre="pr" />GitHub</a>`}
     ${datos.centinela_url && app.centinela && html`<a class="boton boton--pequeno" href=${datos.centinela_url} target="_blank" rel="noopener"><${Icono} nombre="actividad" />Centinela</a>`}
     ${app.enlaces.map((e) => html`<a key=${e.url} class="boton boton--pequeno" href=${e.url} target="_blank" rel="noopener">${e.nombre}</a>`)}
+    <${BotonClaude} app=${app} />
     <button type="button" class="boton boton--plano boton--pequeno" onClick=${() => alternarFavorita(app)} aria-pressed=${favorita ? "true" : "false"}>
       <${Icono} nombre="estrella" />${favorita ? "En Inicio" : "Añadir a Inicio"}
     </button>`;
