@@ -64,6 +64,8 @@ TEXTO_MODO = {
     "mirar": "Modo: solo mirar. Investiga y explica la causa y cómo lo arreglarías, sin cambiar nada.",
 }
 
+ESPERA_REINTENTO = 5  # segundos, si la base de datos falla al leer un encargo
+
 
 class ErrorEncargo(ValueError):
     pass
@@ -224,14 +226,23 @@ class Claude:
             ident = self._cola.get()
             if not ident or self._parar.is_set():
                 continue
-            encargo = self.obtener(ident, pasos=False)
+            try:  # nada de lo que falle aquí puede tumbar el hilo: la cola se quedaría parada
+                encargo = self.obtener(ident, pasos=False)
+            except Exception:
+                log.exception("al leer el encargo %s; se reintenta", ident)
+                self._parar.wait(ESPERA_REINTENTO)
+                self._cola.put(ident)
+                continue
             if not encargo or encargo["estado"] != "en_cola":
                 continue
             try:
                 self._trabajar(encargo)
-            except Exception as error:  # nunca debe tumbar el hilo
+            except Exception as error:
                 log.exception("encargo %s", ident)
-                self._cerrar(ident, "fallo", f"Timón no pudo lanzar a Claude: {error}")
+                try:
+                    self._cerrar(ident, "fallo", f"Timón no pudo lanzar a Claude: {error}")
+                except Exception:
+                    log.exception("al cerrar el encargo %s", ident)
 
     # -------------------------------------------------------------- consultas
     def lista(self, limite: int = 50) -> list[dict[str, Any]]:

@@ -106,6 +106,40 @@ class Encargos(unittest.TestCase):
         self.assertTrue(any(t == "claude" for t, _ in self.eventos))
         self.assertTrue(any(t == "bitacora" for t, _ in self.eventos))
 
+    def test_la_cola_sigue_aunque_falle_la_base_de_datos(self) -> None:
+        from unittest import mock
+
+        obtener, cerrar = self.claude.obtener, self.claude._cerrar
+        fallos = {"obtener": 1, "cerrar": 1}
+
+        def obtener_falla(ident: int, pasos: bool = True) -> dict | None:
+            if not pasos and fallos["obtener"]:
+                fallos["obtener"] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            return obtener(ident, pasos)
+
+        def cerrar_falla(*args: object, **kwargs: object) -> None:
+            if fallos["cerrar"]:
+                fallos["cerrar"] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            cerrar(*args, **kwargs)
+
+        with mock.patch("timon.claude.ESPERA_REINTENTO", 0), self.assertLogs("timon", "ERROR"), \
+                mock.patch.object(self.claude, "obtener", obtener_falla):
+            primero = self.claude.encargar({"texto": "hola"})
+            self.assertEqual(self.esperar(primero["id"])["estado"], "hecho")
+            self.assertEqual(fallos["obtener"], 0)
+
+            with mock.patch.object(self.claude, "_cerrar", cerrar_falla), \
+                    mock.patch.object(self.claude, "_trabajar", side_effect=OSError("sin procesos")):
+                self.claude.encargar({"texto": "este falla"})
+                limite = time.time() + 5
+                while fallos["cerrar"] and time.time() < limite:
+                    time.sleep(0.02)
+            self.assertEqual(fallos["cerrar"], 0)
+        ultimo = self.claude.encargar({"texto": "y este ya va"})
+        self.assertEqual(self.esperar(ultimo["id"])["estado"], "hecho")
+
     def test_sin_resultado_es_fallo(self) -> None:
         encargo = self.claude.encargar({"texto": "esto rompe"})
         hecho = self.esperar(encargo["id"])
