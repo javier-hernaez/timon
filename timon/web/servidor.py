@@ -112,8 +112,16 @@ class Peticion:
 
     def json(self) -> dict[str, Any]:
         if self._cuerpo is None:
-            largo = int(self.cabeceras.get("Content-Length") or 0)
+            try:
+                largo = int(self.cabeceras.get("Content-Length") or 0)
+            except ValueError:
+                largo = -1
+            if largo < 0:
+                # Sin saber cuánto ocupa el cuerpo no se puede seguir leyendo de esta conexión.
+                self.manejador.close_connection = True
+                raise ErrorHTTP(400, "Content-Length no válido.")
             if largo > MAX_CUERPO:
+                self.manejador.close_connection = True  # el cuerpo se queda sin leer
                 raise ErrorHTTP(413, "La petición es demasiado grande.")
             crudo = self.manejador.rfile.read(largo) if largo else b""
             try:

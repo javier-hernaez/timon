@@ -111,6 +111,12 @@ class Web(unittest.TestCase):
         self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie, cabeceras={"Sec-Fetch-Site": "cross-site"})[0], 403)
         self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie, cabeceras={"Sec-Fetch-Site": "same-origin"})[0], 200)
 
+    def test_content_length_no_valido(self) -> None:
+        for largo, esperado in (("abc", 400), ("-1", 400), (str(10 * 1024 * 1024), 413)):
+            estado, _, cuerpo = self.pedir("POST", "/api/entrar", cabeceras={"Content-Length": largo})
+            self.assertEqual(estado, esperado, largo)
+            self.assertIn("error", json.loads(cuerpo))
+
     def test_solo_responde_a_sus_nombres(self) -> None:
         # Una web con un nombre que apunta a 127.0.0.1 (DNS rebinding) no llega a Timón.
         self.assertEqual(self.pedir("GET", "/", cabeceras={"Host": "malo.example"})[0], 421)
