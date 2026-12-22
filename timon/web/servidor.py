@@ -249,7 +249,9 @@ class Api:
         return self.sesiones.valida(peticion.cookies.get(COOKIE))
 
     def salud(self, peticion: Peticion) -> Respuesta:
-        return Respuesta({"ok": True, "version": __version__})
+        """503 si el panel se ha quedado parado. No pide sesión, así que el motivo solo va al registro."""
+        bien = not self.timon.problemas()
+        return Respuesta({"ok": bien, "version": __version__}, 200 if bien else 503)
 
     def sesion(self, peticion: Peticion) -> Respuesta:
         return Respuesta({

@@ -215,6 +215,10 @@ class Claude:
         self._parar.set()
         self._cola.put(0)
 
+    @property
+    def parado(self) -> bool:
+        return self._hilo is not None and not self._hilo.is_alive() and not self._parar.is_set()
+
     def _bucle(self) -> None:
         for ident, pid in self._retomar:  # primero lo que ya estaba en marcha: nunca dos a la vez
             try:

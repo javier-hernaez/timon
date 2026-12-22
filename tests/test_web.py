@@ -74,6 +74,35 @@ class Web(unittest.TestCase):
         self.assertIn("SameSite=Strict", cabeceras["set-cookie"])
         return cabeceras["set-cookie"].split(";")[0]
 
+    def test_salud_avisa_si_el_panel_se_para(self) -> None:
+        import time
+        from unittest import mock
+
+        def salud() -> tuple[int, dict]:
+            estado, _, cuerpo = self.pedir("GET", "/salud")
+            return estado, json.loads(cuerpo)
+
+        planificador = self.timon.planificador
+        self.assertEqual(salud()[0], 200)
+        with self.assertLogs("timon", "WARNING") as registro:
+            with mock.patch.dict(planificador._en_marcha, {"git": time.monotonic() - 3600}):
+                estado, datos = salud()
+                self.assertEqual((estado, datos["ok"]), (503, False))
+                self.assertNotIn("git", json.dumps(datos))
+                salud()
+            self.assertEqual(salud()[0], 200)
+            with mock.patch.object(planificador, "_vuelta", time.monotonic() - 3600):
+                self.assertEqual(salud()[0], 503)
+            muerto = threading.Thread(target=lambda: None)
+            muerto.start()
+            muerto.join()
+            with mock.patch.object(self.timon.claude, "_hilo", muerto):
+                self.assertEqual(salud()[0], 503)
+            self.assertEqual(salud()[0], 200)
+        # Una línea por cambio, no por consulta.
+        self.assertEqual(len(registro.output), 5)
+        self.assertIn("la fuente git no termina", registro.output[0])
+
     def test_sin_sesion_no_hay_datos(self) -> None:
         self.assertEqual(self.pedir("GET", "/api/estado")[0], 401)
         self.assertEqual(self.pedir("GET", "/salud")[0], 200)

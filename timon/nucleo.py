@@ -109,13 +109,19 @@ class Estado:
             return self._secuencia
 
 
+# Ninguna fuente tarda tanto: si pasa, es que se ha quedado colgada.
+ATASCO = 15 * 60
+SIN_VUELTAS = 60
+
+
 class Planificador:
     def __init__(self, fuentes: list[Fuente], estado: Estado, al_terminar: Callable[[str], None]) -> None:
         self.fuentes = {f.nombre: f for f in fuentes}
         self.estado = estado
         self.al_terminar = al_terminar
         self._proxima = {f.nombre: time.time() + f.retraso_inicial for f in fuentes}
-        self._en_marcha: set[str] = set()
+        self._en_marcha: dict[str, float] = {}  # nombre y cuándo empezó
+        self._vuelta: float | None = None
         self._cerrojo = threading.Lock()
         self._parar = threading.Event()
         self._despertar = threading.Event()
@@ -136,13 +142,22 @@ class Planificador:
                     self._proxima[nombre] = 0
         self._despertar.set()
 
+    def problemas(self) -> list[str]:
+        """Por qué los datos del panel pueden estar parados sin que ninguna fuente haya dado error."""
+        ahora = time.monotonic()
+        with self._cerrojo:
+            colgadas = [n for n, desde in self._en_marcha.items() if ahora - desde > ATASCO]
+            parado = self._vuelta is not None and ahora - self._vuelta > SIN_VUELTAS
+        return (["el planificador no avanza"] if parado else []) + [f"la fuente {n} no termina" for n in colgadas]
+
     def _bucle(self) -> None:
         while not self._parar.is_set():
+            self._vuelta = time.monotonic()
             ahora = time.time()
             with self._cerrojo:
                 listas = [n for n, t in self._proxima.items() if t <= ahora and n not in self._en_marcha]
                 for nombre in listas:
-                    self._en_marcha.add(nombre)
+                    self._en_marcha[nombre] = time.monotonic()
             for nombre in listas:
                 self._hilos.submit(self._ejecutar, nombre)
             self._despertar.wait(0.5)
@@ -159,7 +174,7 @@ class Planificador:
             self.estado.poner_fuente(nombre, None, str(error) or error.__class__.__name__, time.monotonic() - inicio)
         finally:
             with self._cerrojo:
-                self._en_marcha.discard(nombre)
+                self._en_marcha.pop(nombre, None)
                 self._proxima[nombre] = time.time() + fuente.intervalo
         try:
             self.al_terminar(nombre)
@@ -180,6 +195,7 @@ class Timon:
         self.apps: list[dict[str, Any]] = []
         self.unidades_permitidas: set[str] = set()
         self._recalcular = threading.Lock()
+        self._problemas: list[str] = []
         self._despliegues_cache: dict[tuple[str, str, str], int] = {}
         self._parar = threading.Event()
         self._escuchar_docker = escuchar_docker
@@ -234,6 +250,16 @@ class Timon:
         threading.Thread(target=self._mantenimiento, name="mantenimiento", daemon=True).start()
         self.claude.iniciar()
         self.almacen.anotar("info", "timon", "Timón ha arrancado")
+
+    def problemas(self) -> list[str]:
+        """Lo que va mal en el propio Timón. Se apunta en el registro cuando cambia, no en cada consulta."""
+        problemas = self.planificador.problemas()
+        if self.claude.parado:
+            problemas.append("la cola de encargos a Claude no se atiende")
+        if problemas != self._problemas:
+            self._problemas = problemas
+            log.warning("salud: %s", "; ".join(problemas) or "todo vuelve a ir bien")
+        return problemas
 
     def parar(self) -> None:
         self._parar.set()
