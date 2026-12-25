@@ -40,6 +40,10 @@ nada que instalar.
   cuántos de la rama principal faltan. También detecta cuándo un
   `docker-compose.yml` ha cambiado y sus contenedores siguen con la
   configuración anterior (Watchtower actualiza la imagen, no el compose).
+- **Imágenes.** Cada 6 horas pregunta al registro de cada imagen (Docker Hub,
+  GHCR…) si la etiqueta ya apunta a otra más nueva y dice qué contenedores se
+  han quedado atrás. No usa ninguna cuenta ni descarga nada, y las imágenes
+  construidas en el equipo no se consultan. `imagenes = false` lo quita.
 - **Caídas.** Lee la base de datos de Centinela (no repite sus comprobaciones)
   y además mira Docker en directo por su flujo de eventos, las unidades de
   systemd que fallan y las tareas programadas cuya última ejecución salió mal.
@@ -51,6 +55,8 @@ nada que instalar.
   cortes del enlace, cada encendido con lo que estuvo apagado antes y si fue
   un apagado ordenado o de golpe, el espacio que Docker podría liberar y los
   puertos abiertos con quién escucha en cada uno.
+- **Consumo.** CPU y memoria de cada contenedor, ahora y en la última semana,
+  con un aviso si alguno está a punto de llegar a su límite de memoria.
 - **Copias.** El resultado de la última copia y de la última prueba de
   restauración, leídos de un `estado.json`.
 
@@ -59,6 +65,10 @@ que se reinician o se actualizan a una imagen nueva, commits, PR, CI que se
 pone en rojo, copias hechas, arranques del servidor.
 
 ![Detalle de una app](docs/app.png)
+
+Los **registros** de cualquier contenedor o servicio se abren sin salir de la
+página: con filtro, solo los errores, en directo, o los de todos los
+contenedores de una app mezclados por hora.
 
 ## Pendientes
 

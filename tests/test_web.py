@@ -128,6 +128,17 @@ class Web(unittest.TestCase):
         estado, _, _ = self.pedir("GET", "/api/estado", cookie=cookie, cabeceras={"If-None-Match": cabeceras["etag"]})
         self.assertEqual(estado, 304)
 
+    def test_consumo_de_los_contenedores(self) -> None:
+        self.assertEqual(self.pedir("GET", "/api/consumo")[0], 401)
+        cookie = self.entrar()
+        for consulta in ("", "?horas=168", "?horas=nada"):
+            estado, _, cuerpo = self.pedir("GET", "/api/consumo" + consulta, cookie=cookie)
+            self.assertEqual(estado, 200)
+            series = json.loads(cuerpo)["contenedores"]["tienda-app-1"]
+            self.assertEqual(len(series["cpu"]), len(series["memoria"]))
+        vivas = json.loads(self.pedir("GET", "/api/metricas", cookie=cookie)[2])["vivas"]
+        self.assertEqual(vivas["contenedores"]["tienda-app-1"]["limite"], 512 * 1024**2)
+
     def test_sin_cabecera_x_timon_o_de_otro_origen(self) -> None:
         cookie = self.entrar()
         self.assertEqual(self.pedir("POST", "/api/pendientes", {"titulo": "x"}, cookie=cookie, cabeceras={"X-Timon": "0"})[0], 403)

@@ -3,6 +3,7 @@ import { html, useEffect, useMemo, useRef, useState } from "../preact.js";
 import { Icono } from "../iconos.js";
 import { api, conParametro, estado, ir, useEstado } from "../almacen.js";
 import { Barras, Chip, Monograma, Panel, Punto, TEXTO_ESTADO, Vacio, appPorId } from "../componentes/comun.js";
+import { abrirRegistros } from "../componentes/acciones.js";
 import { ListaAtencion } from "../componentes/atencion.js";
 import { BotonClaude } from "../componentes/claude.js";
 import { FilaComprobacion, FilaContenedor, FilaUnidad, Publico } from "../componentes/filas.js";
@@ -168,6 +169,8 @@ export function PanelApp({ id }) {
 
     ${contenedores.length > 0 && html`<${Seccion} titulo="Contenedores" nota=${app.docker ? `proyecto ${app.docker}` : ""}>
       <div class="hoja lista">${contenedores.map((c) => html`<${FilaContenedor} key=${c.nombre} contenedor=${c} />`)}</div>
+      ${contenedores.length > 1 && html`<button type="button" class="boton boton--pequeno" style=${{ marginTop: "10px", justifySelf: "start" }}
+        onClick=${() => abrirRegistros({ titulo: app.nombre, contenedores: contenedores.map((c) => c.nombre) })}><${Icono} nombre="registros" />Registros de todos juntos</button>`}
     <//>`}
 
     ${unidades.length > 0 && html`<${Seccion} titulo="Servicios">

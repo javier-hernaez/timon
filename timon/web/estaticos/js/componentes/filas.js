@@ -2,8 +2,8 @@
 import { html } from "../preact.js";
 import { Icono } from "../iconos.js";
 import { abrirRegistros, accionContenedor, accionUnidad } from "./acciones.js";
-import { Barras, Chip, Menu, OpcionMenu, Punto, Tiempo } from "./comun.js";
-import { bytes, dentroDe, duracion, fecha, hace } from "../formato.js";
+import { Barras, Chip, Menu, OpcionMenu, Punto, Tiempo, copiar } from "./comun.js";
+import { bytes, dentroDe, duracion, fecha, hace, porcentaje } from "../formato.js";
 import { estado } from "../almacen.js";
 
 export function estadoContenedor(c) {
@@ -19,9 +19,22 @@ export function estadoContenedor(c) {
   return { punto: deberia ? "caido" : "sin_vigilar", texto: `Parado${codigo} ${c.terminado ? hace(c.terminado) : ""}`.trim() };
 }
 
+// «120 MB, 0,4 % de CPU». La CPU es de todo el equipo, no de un núcleo.
+export function textoConsumo(nombre) {
+  const c = estado.metricas?.contenedores?.[nombre];
+  if (!c) return "";
+  return `${bytes(c.memoria)}${c.cpu != null ? `, ${porcentaje(c.cpu, 1)} de CPU` : ""}`;
+}
+
+function ordenActualizar(c) {
+  return `cd ${c.carpeta} && docker compose pull ${c.servicio} && docker compose up -d ${c.servicio}`;
+}
+
 export function FilaContenedor({ contenedor: c, conApp = false }) {
   const e = estadoContenedor(c);
   const desfasado = Object.values(estado.datos?.compose || {}).some((p) => p.desfasados.includes(c.nombre));
+  const nueva = (estado.datos?.imagenes || []).find((i) => i.viejos.includes(c.nombre));
+  const consumo = c.estado === "running" ? textoConsumo(c.nombre) : "";
   const app = conApp ? estado.datos?.apps?.find((a) => a.contenedores.includes(c.nombre)) : null;
   return html`<div class="fila fila-contenedor">
     <div class="fila__principal">
@@ -31,11 +44,13 @@ export function FilaContenedor({ contenedor: c, conApp = false }) {
         <div class="fila__sub">${app ? app.nombre + ", " : ""}${c.imagen}</div>
       </div>
     </div>
-    <div class="fila__sub apilable">${e.texto}${c.reinicios ? `, ${c.reinicios} reinicios` : ""}</div>
+    <div class="fila__sub apilable">${e.texto}${c.reinicios ? `, ${c.reinicios} reinicios` : ""}
+      ${consumo && html`<div class="numeros">${consumo}</div>`}</div>
     <div class="chips ocultable">
       ${c.salud === "healthy" && html`<${Chip} tono="ok">sano<//>`}
       ${c.revision && html`<${Chip} titulo=${`Imagen construida desde ${c.revision}`}>${c.revision.slice(0, 7)}<//>`}
       ${desfasado && html`<${Chip} tono="aviso" titulo="El docker-compose.yml ha cambiado y este contenedor no">compose sin aplicar<//>`}
+      ${nueva && html`<${Chip} tono=${c.watchtower ? "" : "info"} titulo=${`Hay una versión más nueva de ${nueva.imagen.split("@")[0]}. ${c.watchtower ? "La aplicará Watchtower." : "Se vio " + hace(nueva.desde) + "."}`}>imagen nueva<//>`}
       ${c.puertos.filter((p) => p.ip !== "::").slice(0, 2).map((p) => html`<${Chip} key=${p.publico} titulo=${`${p.ip}:${p.publico} → ${p.privado}`}>:${p.publico}<//>`)}
       ${c.watchtower && html`<${Chip} titulo="Watchtower lo actualiza solo">auto<//>`}
     </div>
@@ -46,6 +61,7 @@ export function FilaContenedor({ contenedor: c, conApp = false }) {
           ? html`<${OpcionMenu} icono="reiniciar" onClick=${() => accionContenedor(c.nombre, "reiniciar")}>Reiniciar<//>
                  <${OpcionMenu} icono="parar" peligro onClick=${() => accionContenedor(c.nombre, "parar")}>Parar<//>`
           : html`<${OpcionMenu} icono="arrancar" onClick=${() => accionContenedor(c.nombre, "arrancar")}>Arrancar<//>`}
+        ${nueva && !nueva.imagen.includes("@") && c.proyecto && c.servicio && html`<${OpcionMenu} icono="copiar" onClick=${() => copiar(ordenActualizar(c))}>Copiar orden para actualizar<//>`}
         ${c.estado !== "running" && !c.proyecto && html`<${OpcionMenu} icono="papelera" peligro onClick=${() => accionContenedor(c.nombre, "eliminar")}>Eliminar<//>`}
       <//>
     </div>

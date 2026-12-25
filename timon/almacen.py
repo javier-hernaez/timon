@@ -115,6 +115,16 @@ ESQUEMA = [
         ts  INTEGER NOT NULL
     );
     """,
+    # 4: consumo de cada contenedor
+    """
+    CREATE TABLE consumos (
+        ts         INTEGER NOT NULL,
+        contenedor TEXT NOT NULL,
+        cpu        REAL NOT NULL,
+        memoria    INTEGER NOT NULL,
+        PRIMARY KEY (ts, contenedor)
+    ) WITHOUT ROWID;
+    """,
 ]
 
 DIAS_BITACORA = 120
@@ -235,11 +245,33 @@ class Almacen:
             (paso, paso, desde, paso),
         )
 
+    def guardar_consumo(self, ts: int, valores: dict[str, tuple[float, int]]) -> None:
+        with self._cerrojo:
+            self._con.executemany("INSERT OR REPLACE INTO consumos (ts, contenedor, cpu, memoria) VALUES (?, ?, ?, ?)",
+                                  [(ts, nombre, cpu, memoria) for nombre, (cpu, memoria) in valores.items()])
+
+    def consumos(self, desde: int, paso: int) -> dict[str, dict[str, list[float | None]]]:
+        """Por contenedor, CPU media y memoria máxima en cada intervalo. Los huecos quedan a None."""
+        filas = self.consulta(
+            "SELECT contenedor, ts / ? AS tramo, AVG(cpu) AS cpu, MAX(memoria) AS memoria FROM consumos "
+            "WHERE ts >= ? GROUP BY contenedor, ts / ? ORDER BY tramo", (paso, desde, paso))
+        if not filas:
+            return {}
+        primero, ultimo = filas[0]["tramo"], filas[-1]["tramo"]
+        series: dict[str, dict[str, list[float | None]]] = {}
+        for fila in filas:
+            serie = series.setdefault(fila["contenedor"], {"cpu": [None] * (ultimo - primero + 1),
+                                                           "memoria": [None] * (ultimo - primero + 1)})
+            serie["cpu"][fila["tramo"] - primero] = round(fila["cpu"], 2)
+            serie["memoria"][fila["tramo"] - primero] = fila["memoria"]
+        return series
+
     # ----------------------------------------------------------- mantenimiento
     def limpiar(self) -> None:
         ahora = int(time.time())
         self.ejecutar("DELETE FROM bitacora WHERE ts < ?", (ahora - DIAS_BITACORA * 86400,))
         self.ejecutar("DELETE FROM metricas WHERE ts < ?", (ahora - DIAS_METRICAS * 86400,))
+        self.ejecutar("DELETE FROM consumos WHERE ts < ?", (ahora - DIAS_METRICAS * 86400,))
         self.ejecutar("DELETE FROM sesiones WHERE caduca < ?", (ahora,))
         self.ejecutar("DELETE FROM intentos WHERE ts < ?", (ahora - 86400,))
         self.ejecutar("DELETE FROM silencios WHERE hasta IS NOT NULL AND hasta < ?", (ahora,))

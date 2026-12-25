@@ -111,6 +111,49 @@ def _contenedores(ctx: Contexto) -> list[dict[str, Any]]:
     return avisos
 
 
+def _consumo(ctx: Contexto) -> list[dict[str, Any]]:
+    """Contenedores a punto de que el sistema los mate por pasarse de su memoria."""
+    avisos = []
+    for nombre, c in ((ctx.datos("consumo") or {}).get("contenedores") or {}).items():
+        if not c["limite"] or c["memoria"] < 0.9 * c["limite"]:
+            continue
+        app = ctx.app_de_contenedor(nombre)
+        avisos.append(_aviso(
+            f"memoria:{nombre}", "aviso", "docker", f"{nombre} está casi sin memoria", app=app["id"] if app else None,
+            detalle=f"Usa más del 90 % de los {c['limite'] / 1024**2:.0f} MB que tiene de límite; si llega al final, "
+            "el sistema lo mata.", acciones=[{"tipo": "registros", "contenedor": nombre},
+                                             {"tipo": "ir", "vista": "servidor", "etiqueta": "Ver consumo"}]))
+    return avisos
+
+
+def _imagenes(ctx: Contexto) -> list[dict[str, Any]]:
+    contenedores = {c["nombre"]: c for c in (ctx.datos("docker") or {}).get("contenedores", [])}
+    avisos, a_mano = [], []
+    for imagen in (ctx.datos("imagenes") or {}).get("imagenes") or []:
+        viejos = [contenedores[v] for v in imagen["viejos"] if v in contenedores]
+        propios = [c["nombre"] for c in viejos if not c["watchtower"]]
+        solos = [c["nombre"] for c in viejos if c["watchtower"]]
+        if propios:
+            a_mano.append((imagen, propios))
+        # Lo normal es que Watchtower la aplique en minutos. Si pasa un día, es que no lo está haciendo.
+        if solos and ctx.ahora - imagen["desde"] > 86400:
+            app = ctx.app_de_contenedor(solos[0])
+            avisos.append(_aviso(
+                f"imagen:{imagen['imagen']}", "aviso", "despliegue", f"Watchtower no está actualizando {lista_y(solos)}",
+                app=app["id"] if app else None, desde=imagen["desde"], huella=str(imagen["desde"]),
+                detalle=f"Hay una imagen nueva de {imagen['imagen'].partition('@')[0]} desde {hace(imagen['desde'], ctx.ahora)} y sigue con la "
+                "anterior. Mira los registros de Watchtower."))
+    if a_mano:
+        avisos.append(_aviso(
+            "docker:imagenes", "info", "docker",
+            f"{n(len(a_mano), 'imagen', 'imágenes')} con versión nueva", desde=min(i["desde"] for i, _ in a_mano),
+            detalle="; ".join(f"{i['imagen'].partition('@')[0]} ({lista_y(nombres)})" for i, nombres in a_mano[:4])
+            + ("…" if len(a_mano) > 4 else "."),
+            huella=",".join(f"{i['imagen']}:{i['desde']}" for i, _ in a_mano),
+            acciones=[{"tipo": "ir", "vista": "servicios", "etiqueta": "Ver contenedores"}]))
+    return avisos
+
+
 def _centinela(ctx: Contexto, docker: list[dict[str, Any]]) -> list[dict[str, Any]]:
     avisos: list[dict[str, Any]] = []
     if ctx.error("centinela"):
@@ -534,7 +577,8 @@ def _fuentes(ctx: Contexto) -> list[dict[str, Any]]:
     avisos = []
     nombres = {"sistema": "el estado del servidor", "systemd": "los servicios de systemd", "git": "los repos",
                "copias": "las copias", "publicos": "los accesos públicos", "compose": "los docker-compose",
-               "docker_disco": "el espacio de Docker", "puertos": "los puertos"}
+               "docker_disco": "el espacio de Docker", "puertos": "los puertos",
+               "consumo": "el consumo de los contenedores", "imagenes": "las versiones de las imágenes"}
     for fuente, texto in nombres.items():
         error = ctx.error(fuente)
         if error:
@@ -546,6 +590,7 @@ def calcular(ctx: Contexto) -> list[dict[str, Any]]:
     docker = _contenedores(ctx)
     centinela = _centinela(ctx, docker)
     avisos = (centinela + docker + _systemd(ctx) + _publicos(ctx, centinela) + _servidor(ctx) + _copias(ctx)
+              + _consumo(ctx) + _imagenes(ctx)
               + _git(ctx) + _despliegues(ctx) + _github(ctx) + _pendientes(ctx) + _fuentes(ctx))
     vistos, unicos = set(), []
     for aviso in avisos:

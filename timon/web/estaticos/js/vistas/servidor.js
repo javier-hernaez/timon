@@ -1,7 +1,7 @@
 // Servidor: medidas en vivo con su evolución, encendidos y apagones, red, espacio y copias.
-import { html, useEffect, useState } from "../preact.js";
-import { cargarMetricas, useEstado } from "../almacen.js";
-import { Chip, Grafica } from "../componentes/comun.js";
+import { html, useEffect, useMemo, useState } from "../preact.js";
+import { api, cargarMetricas, conParametro, ir, useEstado } from "../almacen.js";
+import { Chip, Grafica, Vacio } from "../componentes/comun.js";
 import { Icono } from "../iconos.js";
 import { EspacioDocker } from "../componentes/resumenes.js";
 import { bytes, duracion, fecha, porcentaje, velocidad } from "../formato.js";
@@ -22,6 +22,58 @@ function resumenCortes(encendidos) {
   if (!cortes.length) return "Sin apagones de golpe en 30 días";
   const total = cortes.reduce((s, e) => s + (e.apagado || 0), 0);
   return `${cortes.length} ${cortes.length === 1 ? "apagón" : "apagones"} de golpe en 30 días, ${duracion(total)} sin servicio`;
+}
+
+// Qué gasta cada contenedor ahora y cómo ha ido en el periodo elegido.
+function Consumo({ horas }) {
+  const { datos, metricas } = useEstado();
+  const [orden, setOrden] = useState("memoria");
+  const [series, setSeries] = useState({});
+  useEffect(() => {
+    let vivo = true;
+    const cargar = () => api(`/api/consumo?horas=${horas}`).then((d) => vivo && setSeries(d.contenedores)).catch(() => {});
+    cargar();
+    const cada = setInterval(() => { if (!document.hidden) cargar(); }, 300_000);
+    return () => { vivo = false; clearInterval(cada); };
+  }, [horas]);
+  const apps = useMemo(() => {
+    const mapa = {};
+    for (const app of datos.apps) for (const nombre of app.contenedores) mapa[nombre] = app;
+    return mapa;
+  }, [datos.apps]);
+  const actuales = Object.entries(metricas?.contenedores || {}).sort(([a, x], [b, y]) => (y[orden] || 0) - (x[orden] || 0) || a.localeCompare(b));
+  const total = metricas?.memoria?.total;
+  const suma = actuales.reduce((s, [, c]) => s + c.memoria, 0);
+  const tope = Math.max(1, ...Object.values(series).flatMap((s) => s[orden]).filter((v) => v != null));
+
+  return html`<section class="seccion" style=${{ marginTop: "40px" }}>
+    <div class="seccion__cabeza">
+      <h2 class="seccion__titulo">Consumo de los contenedores</h2>
+      <span class="seccion__nota">${actuales.length ? `${bytes(suma)} entre todos${total ? `, ${porcentaje((100 * suma) / total)} de la memoria` : ""}` : ""}</span>
+      <div class="filtros" role="group" aria-label="Ordenar por">
+        ${[["memoria", "Memoria"], ["cpu", "CPU"]].map(([valor, texto]) => html`<button type="button" key=${valor} class="filtro" aria-pressed=${orden === valor ? "true" : "false"} onClick=${() => setOrden(valor)}>${texto}</button>`)}
+      </div>
+    </div>
+    <div class="hoja lista">
+      ${!actuales.length && html`<${Vacio} titulo="Aún no hay medidas.">Se toman cada medio minuto de los contenedores en marcha.<//>`}
+      ${actuales.map(([nombre, c]) => {
+        const app = apps[nombre];
+        const lleno = c.limite ? (100 * c.memoria) / c.limite : null;
+        return html`<div class="fila fila-consumo" key=${nombre}>
+          <div style=${{ minWidth: 0 }}>
+            <div class="fila__nombre">${nombre}</div>
+            ${app && html`<a class="fila__sub" href=${conParametro("app", app.id)} onClick=${(e) => { e.preventDefault(); ir(conParametro("app", app.id)); }}>${app.nombre}</a>`}
+          </div>
+          <div class="fila-consumo__grafica">${series[nombre]
+            ? html`<${Grafica} valores=${series[nombre][orden]} max=${tope} alto=${32} color=${orden === "cpu" ? "var(--info)" : "var(--estribor)"}
+                etiqueta=${`${orden === "cpu" ? "CPU" : "Memoria"} de ${nombre} en el periodo`} />` : null}</div>
+          <div class="numeros fila-consumo__cifra"><strong>${bytes(c.memoria)}</strong>
+            <div class=${`fila__sub ${lleno >= 90 ? "texto-aviso" : ""}`}>${lleno != null ? `${porcentaje(lleno)} de ${bytes(c.limite)}` : "sin límite"}</div></div>
+          <div class="numeros fila-consumo__cifra"><strong>${c.cpu != null ? porcentaje(c.cpu, 1) : "—"}</strong><div class="fila__sub">CPU</div></div>
+        </div>`;
+      })}
+    </div>
+  </section>`;
 }
 
 export function Servidor() {
@@ -59,6 +111,8 @@ export function Servidor() {
       <${Medidor} nombre="Temperatura" valor=${m.temperatura} texto=${m.temperatura != null ? Math.round(m.temperatura) : "—"} unidad="°C" aviso=${80} critico=${90}
         serie=${serie("temperatura")} color="var(--senal)" nota="Máxima de la CPU en cada intervalo" />
     </div>
+
+    <${Consumo} horas=${horas} />
 
     <div class="dos-columnas" style=${{ marginTop: "40px" }}>
       <section class="seccion">

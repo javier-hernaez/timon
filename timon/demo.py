@@ -90,6 +90,7 @@ def _contenedor(nombre: str, proyecto: str | None, servicio: str | None, imagen:
         "iniciado": AHORA - 3 * DIA, "terminado": None, "creado": AHORA - 3 * DIA, "reinicios": 0, "politica": "unless-stopped",
         "proyecto": proyecto, "servicio": servicio, "carpeta": f"/srv/{proyecto}" if proyecto else None,
         "ficheros_compose": [f"/srv/{proyecto}/docker-compose.yml"] if proyecto else [], "hash_compose": "abc",
+        "imagen_digest": "sha256:" + "a1" * 32,
         "revision": None, "fuente": None, "titulo": None, "watchtower": bool(proyecto), "una_vez": False, "puertos": [],
     }
     base.update(extra)
@@ -110,6 +111,29 @@ def _docker() -> dict[str, Any]:
         _contenedor("quirky_turing", None, None, "python:3.13-slim", estado="exited", salud=None, codigo_salida=1,
                     terminado=AHORA - 12 * DIA, politica="no"),
     ]}
+
+
+_CONSUMO = {  # % de CPU, MB y límite en MB
+    "tienda-app-1": (3.1, 212, 512), "tienda-worker-1": (6.4, 471, 512), "tienda-db-1": (0.6, 148, None),
+    "fotos-app-1": (1.2, 334, 1024), "fotos-db-1": (0.3, 96, None), "boletin-1": (0.1, 58, None),
+}
+
+
+def _consumo() -> dict[str, Any]:
+    return {"contenedores": {
+        nombre: {"cpu": round(cpu * random.uniform(0.7, 1.4), 2), "memoria": int(mb * random.uniform(0.99, 1.01) * 1024**2),
+                 "limite": limite * 1024**2 if limite else None}
+        for nombre, (cpu, mb, limite) in _CONSUMO.items()}}
+
+
+def _imagenes() -> dict[str, Any]:
+    al_dia = {"estado": "al_dia", "viejos": [], "desde": None, "detalle": None}
+    return {"imagenes": [
+        {"imagen": "ghcr.io/ejemplo/boletin:latest", **al_dia}, {"imagen": "ghcr.io/ejemplo/tienda:latest", **al_dia},
+        {"imagen": "postgres:17-alpine", "estado": "nueva", "viejos": ["tienda-db-1", "fotos-db-1"],
+         "desde": AHORA - 5 * DIA, "detalle": None},
+        {"imagen": "ghcr.io/ejemplo/fotos:latest", "estado": "sin_acceso", "viejos": [], "desde": None,
+         "detalle": "la imagen es privada"}]}
 
 
 def _repo(nombre: str, rama: str, **extra: Any) -> dict[str, Any]:
@@ -219,6 +243,9 @@ def _sembrar(almacen: Almacen) -> None:
                                      "disco": 27.4 + i * 0.0007, "temperatura": 44 + 5 * max(0, dia) + random.random(),
                                      "carga": 0.4 + max(0, dia), "rx": 30_000 + 60_000 * max(0, dia) * random.random(),
                                      "tx": 12_000 + 20_000 * random.random()})
+        almacen.guardar_consumo(ts, {
+            nombre: (cpu * (0.6 + max(0, dia)) * random.uniform(0.8, 1.3), int(mb * (0.86 + i / 2000) * 1024**2))
+            for nombre, (cpu, mb, _) in _CONSUMO.items()})
     hoy = date.today()
     for titulo, app, vence, prioridad in (
         ("Renovar el certificado del proveedor de pagos", "tienda", hoy - timedelta(days=1), 1),
@@ -245,6 +272,8 @@ def fuentes_demo(almacen: Almacen) -> list[Fuente]:
     return [
         _Fija("centinela", 15, _centinela),
         _Fija("docker", 20, _docker),
+        _Fija("consumo", 30, _consumo),
+        _Fija("imagenes", 21600, _imagenes()),
         _Fija("compose", 600, {"proyectos": {"tienda": {"carpeta": "/srv/tienda", "desfasados": [], "error": None},
                                              "fotos": {"carpeta": "/srv/fotos", "desfasados": ["fotos-app-1"], "error": None},
                                              "boletin": {"carpeta": "/srv/boletin", "desfasados": [], "error": None}}}),

@@ -209,6 +209,7 @@ class Api:
         r("POST", "/api/clave", Api.clave, False)
         r("GET", "/api/estado", Api.estado)
         r("GET", "/api/metricas", Api.metricas)
+        r("GET", "/api/consumo", Api.consumo)
         r("POST", "/api/actualizar", Api.actualizar)
         r("POST", "/api/repos/fetch", Api.fetch_todos)
         r("POST", r"/api/repos/(?P<repo>[^/]+)/fetch", Api.fetch)
@@ -325,9 +326,21 @@ class Api:
         return Respuesta(self.timon.estado.cuerpo, tipo="application/json; charset=utf-8",
                          cabeceras={"ETag": etiqueta, "Cache-Control": "no-cache"})
 
+    @staticmethod
+    def _periodo(peticion: Peticion) -> tuple[int, int]:
+        """Horas pedidas y segundos por punto para que la gráfica no pase de unos cientos."""
+        try:
+            horas = min(max(int(peticion.consulta.get("horas", "24")), 1), 24 * 7)
+        except ValueError:
+            horas = 24
+        return horas, 300 if horas <= 24 else 1800
+
+    def consumo(self, peticion: Peticion) -> Respuesta:
+        horas, paso = self._periodo(peticion)
+        return Respuesta({"contenedores": self.timon.almacen.consumos(int(time.time()) - horas * 3600, paso)})
+
     def metricas(self, peticion: Peticion) -> Respuesta:
-        horas = min(max(int(peticion.consulta.get("horas", "24") or 24), 1), 24 * 7)
-        paso = 300 if horas <= 24 else 1800
+        horas, paso = self._periodo(peticion)
         historial = self.timon.almacen.metricas(int(time.time()) - horas * 3600, paso)
         return Respuesta({"vivas": self.timon.metricas_vivas(), "historial": historial, "paso": paso})
 

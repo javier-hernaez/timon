@@ -28,6 +28,7 @@ github = true                 # PR y CI con la orden gh (necesita gh auth login)
 # Nombres por los que se entra si Timón está detrás de un túnel o un proxy. Las
 # peticiones con otro nombre en Host se rechazan (protege del DNS rebinding).
 # dominios = ["timon.ejemplo.com"]
+# imagenes = false             # no preguntar a Docker Hub, GHCR… si hay imágenes nuevas
 # centinela = "~/.local/share/centinela/centinela.db"
 # centinela_apps = "~/.config/centinela/apps"
 # centinela_url = "https://centinela.ejemplo.com"
@@ -125,6 +126,7 @@ class Config:
     interfaz_red: str | None = None
     discos: list[str] = field(default_factory=lambda: ["/"])
     publicos: bool = True
+    imagenes: bool = True
     avisos: Avisos = field(default_factory=Avisos)
     claude_activo: bool = True
     claude_orden: str | None = None
@@ -232,6 +234,7 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
         if not _DOMINIO_VALIDO.match(dominio):
             raise ErrorConfig(f"«{dominio}» no es un nombre válido en dominios (solo el nombre, sin https:// ni ruta)")
     config.discos = _lista(general.get("discos"), "discos") or ["/"]
+    config.imagenes = bool(general.get("imagenes", True))
     config.publicos = bool(general.get("comprobar_publicos", True))
 
     avisos = datos.get("avisos") or {}

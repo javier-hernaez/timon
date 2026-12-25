@@ -84,6 +84,27 @@ class ClienteDocker:
             raise ErrorDocker(_mensaje(cuerpo) or f"HTTP {estado}")
         return _registros(cuerpo)
 
+    def en_marcha(self) -> list[str]:
+        return [(c.get("Names") or ["/?"])[0].lstrip("/") for c in self.json("/containers/json")]
+
+    def medir(self, nombre: str) -> dict[str, int] | None:
+        """Contadores de CPU y memoria de un contenedor en este instante; None si acaba de pararse."""
+        try:
+            datos = self.json(f"/containers/{quote(nombre)}/stats?stream=false&one-shot=true")
+        except ErrorDocker:
+            return None
+        cpu, memoria = datos.get("cpu_stats") or {}, datos.get("memory_stats") or {}
+        if not memoria.get("usage"):
+            return None
+        # La caché de ficheros que se puede soltar no cuenta, igual que en `docker stats`.
+        cache = (memoria.get("stats") or {}).get("inactive_file") or 0
+        return {
+            "cpu": (cpu.get("cpu_usage") or {}).get("total_usage") or 0,
+            "sistema": cpu.get("system_cpu_usage") or 0,
+            "memoria": max(0, memoria["usage"] - cache),
+            "limite": memoria.get("limit") or 0,
+        }
+
     def accion(self, nombre: str, accion: str) -> None:
         rutas = {
             "reiniciar": ("POST", f"/containers/{quote(nombre)}/restart?t=10"),
@@ -237,8 +258,10 @@ def _contenedor(resumen: dict[str, Any], detalle: dict[str, Any]) -> dict[str, A
     return {
         "id": resumen["Id"][:12],
         "nombre": nombre,
-        "imagen": resumen.get("Image"),
+        # La lista de Docker enseña un identificador si la etiqueta ya es de otra imagen; el detalle, no.
+        "imagen": (detalle.get("Config") or {}).get("Image") or resumen.get("Image"),
         "imagen_id": (detalle.get("Image") or "")[7:19],
+        "imagen_digest": detalle.get("Image") or "",
         "estado": estado.get("Status") or resumen.get("State"),
         "salud": salud,
         "salud_detalle": (ultimo_chequeo.get("Output") or "").strip()[-300:] if salud == "unhealthy" else None,
@@ -291,6 +314,46 @@ class FuenteDocker(Fuente):
 
     def recoger(self) -> dict[str, Any]:
         return {"contenedores": self.cliente.contenedores()}
+
+
+class FuenteConsumo(Fuente):
+    """CPU y memoria de cada contenedor. La CPU es el tanto por ciento de todo el equipo, no de un núcleo."""
+
+    nombre = "consumo"
+    intervalo = 30.0
+    GUARDAR = 300  # segundos entre puntos del historial
+
+    def __init__(self, cliente: ClienteDocker, almacen: Any, memoria_total: Callable[[], int]) -> None:
+        self.cliente = cliente
+        self.almacen = almacen
+        self.memoria_total = memoria_total
+        self._previas: dict[str, dict[str, int]] = {}
+        self._tramo: dict[str, list[tuple[float, int]]] = {}
+        self._guardado = time.time()
+
+    def recoger(self) -> dict[str, Any]:
+        total = self.memoria_total()
+        medidas = {n: m for n in self.cliente.en_marcha() if (m := self.cliente.medir(n))}
+        resultado = {}
+        for nombre, medida in medidas.items():
+            previa = self._previas.get(nombre)
+            cpu = None
+            # Tras un reinicio los contadores empiezan de cero: esa vuelta no dice nada.
+            if previa and medida["sistema"] > previa["sistema"] and medida["cpu"] >= previa["cpu"]:
+                cpu = round(100 * (medida["cpu"] - previa["cpu"]) / (medida["sistema"] - previa["sistema"]), 2)
+                self._tramo.setdefault(nombre, []).append((cpu, medida["memoria"]))
+            # Sin límite propio, Docker da como límite la memoria del equipo.
+            limite = medida["limite"] if 0 < medida["limite"] < total * 0.98 else None
+            resultado[nombre] = {"cpu": cpu, "memoria": medida["memoria"], "limite": limite}
+        self._previas = medidas
+        ahora = time.time()
+        if ahora - self._guardado >= self.GUARDAR:
+            self._guardado = ahora
+            self.almacen.guardar_consumo(int(ahora), {
+                nombre: (sum(c for c, _ in puntos) / len(puntos), max(m for _, m in puntos))
+                for nombre, puntos in self._tramo.items()})
+            self._tramo = {}
+        return {"contenedores": resultado}
 
 
 class FuenteCompose(Fuente):

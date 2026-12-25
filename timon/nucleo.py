@@ -25,9 +25,10 @@ from .config import Config
 from .fuentes import Fuente
 from .fuentes import git as fgit
 from .fuentes.centinela import FuenteCentinela, leer_apps
-from .fuentes.docker import ClienteDocker, FuenteCompose, FuenteDiscoDocker, FuenteDocker
+from .fuentes.docker import ClienteDocker, FuenteCompose, FuenteConsumo, FuenteDiscoDocker, FuenteDocker
 from .fuentes.github import FuenteGitHub
-from .fuentes.sistema import FuenteSistema
+from .fuentes.imagenes import FuenteImagenes
+from .fuentes.sistema import FuenteSistema, memoria
 from .fuentes.systemd import FuenteSystemd
 from .fuentes.varias import FuenteCopias, FuentePublicos, FuentePuertos
 from .pendientes import Pendientes
@@ -210,6 +211,7 @@ class Timon:
         fuentes: list[Fuente] = [
             FuenteSistema(c.discos, c.interfaz_red, self.almacen),
             FuenteDocker(self.docker),
+            FuenteConsumo(self.docker, self.almacen, lambda: memoria()["total"]),
             FuenteCompose(self.docker),
             FuenteDiscoDocker(self.docker),
             FuenteSystemd(c.unidades_usuario, self._unidades_sistema()),
@@ -222,6 +224,8 @@ class Timon:
             fuentes.append(FuenteCopias(c.copias))
         if c.github:
             fuentes.append(FuenteGitHub(self._slugs))
+        if c.imagenes:
+            fuentes.append(FuenteImagenes(self.docker, self.almacen))
         if c.publicos:
             fuentes.append(FuentePublicos(self._urls_publicas))
         return fuentes
@@ -410,6 +414,7 @@ class Timon:
             "copias": datos("copias") or None,
             "encendidos": sistema.get("encendidos", []),
             "red": {k: v for k, v in (sistema.get("red") or {}).items() if k not in ("rx", "tx", "bajada", "subida")},
+            "imagenes": datos("imagenes").get("imagenes", []),
             "docker_disco": datos("docker_disco") or None,
             "puertos": self._puertos(datos("puertos").get("puertos", []), datos("docker"), datos("systemd")),
             "despliegues": despliegues,
@@ -507,7 +512,12 @@ class Timon:
             "arranque": sistema.get("arranque"),
             "bajada": red.get("bajada"),
             "subida": red.get("subida"),
+            "contenedores": self._consumo(),
         }
+
+    def _consumo(self) -> dict[str, Any]:
+        datos = (self.estado.instantanea().get("consumo") or {}).get("datos") or {}
+        return datos.get("contenedores", {})
 
     def contexto_claude(self, datos: dict[str, Any]) -> dict[str, Any]:
         """Lo que Timón sabe del aviso, la app o el repo de un encargo, escrito para Claude."""
