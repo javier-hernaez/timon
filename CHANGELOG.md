@@ -1,5 +1,20 @@
 # Cambios
 
+## 2.2.0 (27-12-2026)
+
+- Sección nueva, Seguridad, para las webs que pasan por la puerta de Rompeolas: cuántas peticiones ha parado, a quién ha
+  bloqueado y por qué, y qué ha hecho sola.
+- Desde ella se corta un ataque, en una web o en todas: modo ataque, cerrar las sesiones, cerrar o congelar la web y
+  guardar pruebas. El botón de emergencia lo hace todo a la vez y después dice qué pasos dar.
+- Cada navegador con el que se entra en Timón queda apuntado como tuyo, y la puerta no le cierra nunca. Al olvidarlo se
+  cierra también su sesión de Timón.
+- Lo que hace la puerta sola sale en Pendientes, en la bitácora y en los avisos del navegador. Lo que ya has visto se quita
+  con «Visto».
+- Una app cerrada o congelada a propósito lo dice en su ficha, en vez de salir como caída.
+- Bajar la guardia pide confirmar quién eres, y ahora esa pregunta dice para qué es.
+- Arreglado un fallo de seguridad: a veces Timón contestaba sin leer la petición entera, y lo que sobraba se tomaba por otra.
+  Por la conexión del túnel, que es la misma para todos, eso dejaba colar peticiones entre las de otra persona.
+
 ## 2.1.0 (27-12-2026)
 
 - Llaves de acceso: se entra con la cara, la huella o el PIN del móvil o del ordenador. En cuanto hay una, la contraseña
