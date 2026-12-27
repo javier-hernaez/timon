@@ -1,8 +1,8 @@
 name: CI
 
-# Pruebas en todas las versiones de Python admitidas, sintaxis de la web,
-# búsqueda de secretos y análisis estático. Las acciones van fijadas por SHA,
-# con su versión al lado: una etiqueta se puede mover, un commit no.
+# Pruebas en todas las versiones de Python admitidas, la web en dos navegadores
+# de verdad, búsqueda de secretos y análisis estático. Las acciones van fijadas
+# por SHA, con su versión al lado: una etiqueta se puede mover, un commit no.
 
 on:
   push:
@@ -49,6 +49,17 @@ jobs:
         run: >
           docker run --rm -v "$PWD:/src" -w /src node:22-alpine
           sh -c 'for f in $(find timon/web/estaticos -name "*.js"); do node --check "$f" || exit 1; done'
+
+  navegador:
+    name: La web en Chromium y WebKit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Usarla entera con los datos de la demo
+        run: >
+          docker run --rm --ipc=host -v "$PWD:/timon:ro" -w /timon mcr.microsoft.com/playwright/python:v1.65.2-noble
+          sh -c "pip install -q --break-system-packages playwright==1.65.2 && python3 -m unittest tests.navegador"
 
   seguridad:
     name: Secretos y análisis estático
