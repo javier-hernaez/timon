@@ -17,6 +17,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from timon import demo, demo_puerta
 
 CLAVE = "clave-de-prueba"
 CLAVE_CLAUDE = "otra-clave-larga-solo-para-claude"
+ZONA = "Europe/Madrid"  # la misma en el servidor y en el navegador: con dos, «mañana» no es el mismo día a medianoche
 PAGINAS = ("/", "/apps", "/apps/tienda", "/apps/docs", "/codigo", "/codigo/tienda", "/servidor", "/servidor/contenedores", "/servidor/servicios",
            "/servidor/red", "/seguridad", "/pendientes", "/bitacora", "/claude", "/ajustes", "/no-existe")
 # Lo que se puede pulsar o rellenar y no dice qué es.
@@ -82,7 +84,8 @@ def setUpModule() -> None:
     temporal = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(temporal.cleanup)
     carpeta = Path(temporal.name)
-    os.environ.update(TIMON_CONFIG=str(carpeta / "config"), TIMON_DATOS=str(carpeta / "datos"))
+    os.environ.update(TIMON_CONFIG=str(carpeta / "config"), TIMON_DATOS=str(carpeta / "datos"), TZ=ZONA)
+    time.tzset()
     from timon import config, pases, rutas
     from timon.almacen import Almacen
     from timon.demo import EquipoDemo, claude_de_mentira, fuentes_demo
@@ -139,7 +142,7 @@ class Navegador:
 
     def abrir_navegador(self, sesion: bool = True, **opciones: Any) -> Page:
         pantalla = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True} if self.movil else {"viewport": {"width": 1280, "height": 800}}
-        contexto = self.navegador.new_context(**{**pantalla, "locale": "es-ES", "timezone_id": "Europe/Madrid",
+        contexto = self.navegador.new_context(**{**pantalla, "locale": "es-ES", "timezone_id": ZONA,
                                                  "storage_state": self.sesion if sesion else None, **opciones})
         contexto.set_default_timeout(10_000)
         self.addCleanup(contexto.close)
@@ -161,11 +164,12 @@ class Navegador:
         TIMON.recomponer()
 
     def tearDown(self) -> None:
+        errores = list(self.errores)  # antes de la captura, que en WebKit deja el suyo en la consola
         carpeta = os.environ.get("CAPTURAS")
         fallos = getattr(self._outcome, "result", None)
         if carpeta and fallos and any(prueba is self for prueba, _ in [*fallos.failures, *fallos.errors]):
             self.pagina.screenshot(path=f"{carpeta}/{type(self).__name__}-{self._testMethodName}.png")
-        self.assertEqual(self.errores, [], "errores en la consola del navegador")
+        self.assertEqual(errores, [], "errores en la consola del navegador")
 
     def ir(self, ruta: str, **opciones: Any) -> Page:
         pagina = getattr(self, "pagina", None) or self.abrir_navegador(**opciones)
