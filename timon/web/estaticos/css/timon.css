@@ -467,6 +467,7 @@ section + section, .grupo + .grupo { margin-top: 44px; }
 .dialogo__cabeza { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .dialogo__cabeza h2 { margin: 0; }
 .dialogo__cabeza .boton { margin-right: -10px; }
+.codigos { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 4px 20px; padding: 14px 18px; border-radius: 10px; background: var(--papel-2); font: 16px/1.9 var(--mono); user-select: all; }
 .dialogo__pie { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .dialogo--pregunta { width: min(460px, calc(100vw - 32px)); }
 .dialogo--registros { width: min(1200px, calc(100vw - 48px)); height: min(88dvh, 940px); }
@@ -560,6 +561,7 @@ section + section, .grupo + .grupo { margin-top: 44px; }
 .pagina--estrecha section > p + p, .pagina--estrecha section > .datos + p { margin-top: 10px; }
 .pagina--estrecha section > .datos + p { margin-top: 18px; }
 .pagina--estrecha .lista + p { margin-top: 8px; }
+#llaves .ajuste { margin-top: 14px; }
 .atajos { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 9px 32px; }
 .atajos > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; }
 
@@ -573,6 +575,8 @@ section + section, .grupo + .grupo { margin-top: 44px; }
 .entrar .formulario { gap: 14px; }
 .entrar__error { display: flex; gap: 8px; align-items: flex-start; min-height: 24px; color: var(--rojo); }
 .entrar__error .senal { margin-top: 3px; }
+.entrar__error:empty { display: none; }
+.entrar .cuidado { margin-bottom: 18px; }
 .entrar .agua { flex: 1; height: auto; min-height: 200px; }
 
 /* ------------------------------------------------------------- pantallas */

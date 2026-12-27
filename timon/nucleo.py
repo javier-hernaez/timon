@@ -173,6 +173,8 @@ class Planificador:
             datos = fuente.recoger()
             self.estado.poner_fuente(nombre, datos, None, time.monotonic() - inicio)
         except Exception as error:  # una fuente rota no puede tumbar las demás
+            if self._parar.is_set():
+                return
             log.warning("fuente %s: %s", nombre, error)
             self.estado.poner_fuente(nombre, None, str(error) or error.__class__.__name__, time.monotonic() - inicio)
         finally:
@@ -273,6 +275,8 @@ class Timon:
         self._parar.set()
         self.planificador.parar()
         self.claude.parar()
+        with self._recalcular:  # si una fuente está guardando lo suyo, termina antes de que se cierre la base de datos
+            pass
 
     def _evento_docker(self, evento: dict[str, Any]) -> None:
         if evento.get("Action", "").split(":")[0] in ("start", "die", "stop", "restart", "destroy", "create",
@@ -289,6 +293,8 @@ class Timon:
     # ------------------------------------------------------------- derivados
     def _al_terminar(self, fuente: str) -> None:
         with self._recalcular:
+            if self._parar.is_set():
+                return
             instantanea = self.estado.instantanea()
             self._bitacora(fuente, instantanea)
             self._componer(instantanea)
@@ -386,7 +392,9 @@ class Timon:
         despliegues = self._despliegues(instantanea)
         abiertos = self.pendientes.abiertos()
         contexto = atencion.Contexto(self.config, self.apps, instantanea, abiertos, despliegues,
-                                     clave_debil=bool(self.almacen.recuerdo("clave_debil")))
+                                     clave_debil=bool(self.almacen.recuerdo("clave_debil")),
+                                     sin_llave=bool(self.config.dominios)
+                                     and not self.almacen.uno("SELECT 1 AS si FROM llaves LIMIT 1"))
         todos = atencion.calcular(contexto)
         silencios = self._silencios()
         visibles, silenciados = [], []

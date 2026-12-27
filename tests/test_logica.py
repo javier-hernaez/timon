@@ -6,15 +6,20 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 from tests.apoyo import contenedor, unidad
 from timon import atencion, catalogo, config
 from timon.almacen import ESQUEMA, Almacen
-from timon.fuentes import git
+from timon.equipo import Equipo
+from timon.fuentes import Fuente, git
+from timon.nucleo import Timon
 from timon.pendientes import Pendientes, analizar
 from timon.seguridad import (
     MINIMO_CLAUDE,
@@ -22,6 +27,7 @@ from timon.seguridad import (
     ErrorGuardia,
     GuardiaClaude,
     Limitador,
+    Saturado,
     Sesiones,
     cifrar_clave,
     comprobar_clave,
@@ -171,10 +177,39 @@ class Seguridad(unittest.TestCase):
         self.assertFalse(sesiones.valida(token))
         limitador = Limitador(almacen)
         for _ in range(5):
-            self.assertEqual(limitador.bloqueado("1.2.3.4"), 0)
-            limitador.fallo("1.2.3.4")
-        self.assertGreater(limitador.bloqueado("1.2.3.4"), 0)
-        self.assertEqual(limitador.bloqueado("5.6.7.8"), 0)
+            self.assertEqual(limitador.intentar("1.2.3.4"), 0)
+        self.assertGreater(limitador.intentar("1.2.3.4"), 0)
+        self.assertEqual(limitador.intentar("5.6.7.8"), 0)
+        limitador.exito("1.2.3.4")
+        self.assertEqual(limitador.intentar("1.2.3.4"), 0)
+
+    def test_muchos_intentos_a_la_vez_no_se_cuelan(self) -> None:
+        almacen = Almacen(":memory:")
+        self.addCleanup(almacen.cerrar)
+        limitador = Limitador(almacen)
+        with ThreadPoolExecutor(max_workers=20) as hilos:
+            esperas = list(hilos.map(lambda _: limitador.intentar("1.2.3.4"), range(60)))
+        self.assertEqual(sum(1 for e in esperas if not e), 5)
+
+    def test_solo_se_comprueban_dos_claves_a_la_vez(self) -> None:
+        from timon import seguridad
+
+        ocupadas = mock.Mock(spec=threading.BoundedSemaphore())
+        ocupadas.acquire.return_value = False
+        with mock.patch.object(seguridad, "_PLAZAS", ocupadas), self.assertRaises(Saturado):
+            comprobar_clave("x", "scrypt$16384$8$1$" + "00" * 16 + "$" + "00" * 32)
+        ocupadas.release.assert_not_called()
+
+    def test_una_sesion_que_aparece_en_otro_pais(self) -> None:
+        almacen = Almacen(":memory:")
+        self.addCleanup(almacen.cerrar)
+        sesiones = Sesiones(almacen)
+        token = sesiones.crear(paises={"ES"})
+        self.assertEqual([sesiones.situacion(token, p) for p in ("ES", "", "US", "ES")], ["abierta", "abierta", "otro_pais", "abierta"])
+        nueva = sesiones.crear(paises=sesiones.paises(token) | {"US"})
+        self.assertEqual([sesiones.situacion(nueva, p) for p in ("ES", "US", "NL")], ["abierta", "abierta", "otro_pais"])
+        # Las de antes de saber el país no se cierran por eso.
+        self.assertEqual(sesiones.situacion(sesiones.crear(), "US"), "abierta")
 
     def test_sesion_caduca_sin_uso_y_a_los_30_dias(self) -> None:
         almacen = Almacen(":memory:")
@@ -263,6 +298,37 @@ class BaseDeDatos(unittest.TestCase):
             self.assertEqual([e["texto"] for e in almacen.bitacora()], ["Copia hecha", "Fotos: falla «web»"])
             self.assertEqual(almacen.uno("SELECT titulo FROM pendientes"), {"titulo": "Renovar el dominio"})
             self.assertEqual(ruta.stat().st_mode & 0o777, 0o600)
+
+
+class Parada(unittest.TestCase):
+    def test_parar_con_una_fuente_a_medias_no_deja_errores(self) -> None:
+        empezada, seguir = threading.Event(), threading.Event()
+
+        class Lenta(Fuente):
+            nombre = "docker"
+
+            def __init__(self, mal: bool) -> None:
+                self.mal = mal
+
+            def recoger(self) -> dict[str, object]:
+                empezada.set()
+                seguir.wait(5)
+                if self.mal:
+                    raise OSError("se ha ido")
+                return {"contenedores": [contenedor("tienda-app-1")]}
+
+        for mal in (False, True):
+            with self.subTest(mal=mal), self.assertNoLogs("timon", "WARNING"):
+                empezada.clear()
+                seguir.clear()
+                almacen = Almacen(":memory:")
+                timon = Timon(config.desde_dict({"claude": {"orden": "/bin/true"}}), almacen, fuentes=[Lenta(mal)], equipo=mock.Mock(spec=Equipo))
+                timon.planificador.iniciar()
+                self.assertTrue(empezada.wait(5))
+                timon.parar()
+                almacen.cerrar()
+                seguir.set()
+                timon.planificador._hilos.shutdown(wait=True)
 
 
 class Catalogo(unittest.TestCase):

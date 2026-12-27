@@ -7,6 +7,7 @@ import { Silenciados } from "./componentes/atencion.js";
 import { Buscador } from "./componentes/buscador.js";
 import { DialogoClaude } from "./componentes/claude.js";
 import { Confirmacion, MenuFlotante, Tostadas } from "./componentes/comun.js";
+import { ConfirmarIdentidad } from "./componentes/llaves.js";
 import { Marco } from "./componentes/marco.js";
 import { Abrir } from "./vistas/abrir.js";
 import { Ajustes } from "./vistas/ajustes.js";
@@ -53,7 +54,7 @@ function Raiz() {
   if (!sesion) return null;
   return html`${sesion.autenticado
     ? html`<${Marco}>${datos && listo ? VISTAS[ruta.vista](ruta) : html`<p class="cargando cargando--pagina" role="status">Leyendo cómo está todo…</p>`}<//>
-      <${VisorRegistros} /><${DialogoClaude} /><${Buscador} /><${Silenciados} /><${Confirmacion} /><${MenuFlotante} />`
+      <${VisorRegistros} /><${DialogoClaude} /><${Buscador} /><${Silenciados} /><${Confirmacion} /><${ConfirmarIdentidad} /><${MenuFlotante} />`
     : html`<${Entrar} alEntrar=${alEntrar} />`}<${Tostadas} />`;
 }
 

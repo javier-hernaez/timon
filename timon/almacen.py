@@ -131,6 +131,25 @@ ESQUEMA = [
     ALTER TABLE sesiones ADD COLUMN clave TEXT NOT NULL DEFAULT '';
     DELETE FROM bitacora WHERE tipo = 'contenedor';
     """,
+    # 6: llaves de acceso y códigos de recuperación; cómo y desde qué países se ha abierto cada sesión
+    """
+    CREATE TABLE llaves (
+        id       TEXT PRIMARY KEY,
+        rp       TEXT NOT NULL,
+        publica  TEXT NOT NULL,
+        contador INTEGER NOT NULL DEFAULT 0,
+        nombre   TEXT NOT NULL,
+        creada   INTEGER NOT NULL,
+        usada    INTEGER
+    );
+    CREATE TABLE codigos (
+        huella TEXT PRIMARY KEY,
+        creado INTEGER NOT NULL
+    );
+    ALTER TABLE sesiones ADD COLUMN metodo TEXT NOT NULL DEFAULT 'clave';
+    ALTER TABLE sesiones ADD COLUMN paises TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sesiones ADD COLUMN confirmada INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 DIAS_BITACORA = 120
@@ -170,6 +189,10 @@ class Almacen:
         with self._cerrojo:
             cursor = self._con.execute(sql, tuple(parametros))
             return cursor.lastrowid if sql.lstrip().upper().startswith("INSERT") else cursor.rowcount
+
+    def todo_seguido(self) -> threading.RLock:
+        """Para leer y escribir sin que nadie se meta en medio: `with almacen.todo_seguido(): …`."""
+        return self._cerrojo
 
     def cerrar(self) -> None:
         with self._cerrojo:

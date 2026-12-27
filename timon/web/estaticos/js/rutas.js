@@ -26,7 +26,7 @@ export function direccionNueva(direccion = location.href) {
   return url.pathname === "/servicios" ? "/servidor/contenedores" : null;
 }
 
-function alSitio(ancla) {
+export function alSitio(ancla) {
   // La página nueva se pinta después de cambiar el estado: se espera a que exista.
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const destino = ancla ? document.getElementById(ancla.slice(1)) : null;

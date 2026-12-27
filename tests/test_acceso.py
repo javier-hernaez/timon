@@ -125,14 +125,14 @@ class Acceso(test_web.Web):
     # --------------------------------------------------------- intentos
     def test_un_equipo_conocido_no_se_queda_fuera_por_culpa_de_otros(self) -> None:
         marca = next(c.split(";")[0] for c in self.pedir("POST", "/api/entrar", {"clave": "clave-de-prueba"})[1]["set-cookie"].split("\n")
-                     if c.startswith("timon_equipo="))
+                     if c.startswith("timon-equipo="))
         self.timon.almacen.ejecutar("DELETE FROM intentos")
         ahora = int(time.time())
         for i in range(30):
             self.timon.almacen.ejecutar("INSERT INTO intentos (ip, ts) VALUES (?, ?)", (f"203.0.113.{i}", ahora))
         buena = {"clave": "clave-de-prueba"}
         self.assertEqual(self.pedir("POST", "/api/entrar", buena)[0], 429)
-        self.assertEqual(self.pedir("POST", "/api/entrar", buena, cookie="timon_equipo=inventado.0123")[0], 429)
+        self.assertEqual(self.pedir("POST", "/api/entrar", buena, cookie="timon-equipo=inventado.0123")[0], 429)
         self.assertEqual(self.pedir("POST", "/api/entrar", buena, cookie=marca)[0], 200)
         for _ in range(10):
             self.assertEqual(self.pedir("POST", "/api/entrar", {"clave": "mala"}, cookie=marca)[0], 401)

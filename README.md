@@ -140,6 +140,10 @@ python3 -m timon clave-claude --generar   # opcional: para encargar trabajos a C
 Si ya usas Centinela, no hace falta otra contraseña: con `clave_de_centinela =
 true` en la configuración se entra con la suya.
 
+Si vas a entrar desde internet, añade una **llave de acceso** en Ajustes en
+cuanto entres: se entra con la cara, la huella o el PIN del móvil o del
+ordenador, y la contraseña sola deja de valer desde fuera.
+
 Timón corre fuera de Docker a propósito: necesita ver los repos, el socket de
 Docker, systemd y el diario del sistema, y tiene que seguir en pie aunque
 Docker se caiga. Tu usuario tiene que estar en el grupo `docker`.
@@ -154,7 +158,9 @@ Todo lo que se ve ahí es inventado y ninguno de sus botones toca tu equipo.
 
 En la terminal, `python3 -m timon resumen` hace una pasada por todo e imprime
 lo pendiente, y `python3 -m timon sesiones` lista las sesiones abiertas (con
-`--cerrar`, las cierra todas).
+`--cerrar`, las cierra todas). `python3 -m timon llaves` lista las llaves de
+acceso; con `--codigos` crea códigos de recuperación y con `--quitar` las quita
+todas, por si pierdes la llave y también los códigos.
 
 ## Configuración
 
@@ -219,14 +225,25 @@ Desde Timón se abren tus apps y se reinician contenedores y servicios, así que
   caracteres y no ser predecible. Con `clave_de_centinela`, Timón lee el
   fichero de Centinela sin copiarlo. Centinela las admite más cortas, así que si
   la suya es débil sale un aviso: abre todas tus apps.
-- Las sesiones son un token aleatorio en una cookie `HttpOnly` y
-  `SameSite=Strict`; en la base de datos solo queda su SHA-256. Caducan tras 7
-  días sin usarse y, en cualquier caso, a los 30, y se cierran todas al cambiar
-  la contraseña. En Ajustes se ven y se pueden cerrar las demás. Cada entrada,
-  fallida o no, queda en la bitácora con su IP.
+- Con una **llave de acceso** (WebAuthn) puesta, desde internet hace falta la
+  llave: quien consiga la contraseña no entra. No hay nada que copiar ni que
+  escribir en una web falsa, porque la llave no sale del equipo y solo firma
+  para la dirección de Timón. Si la pierdes, se entra con la contraseña y uno
+  de los diez códigos de recuperación, que valen una vez. En el propio servidor
+  basta la contraseña. Hasta que haya una llave, Timón lo recuerda en Pendientes.
+- Añadir o quitar llaves y crear códigos pide confirmar quién eres, aunque la
+  sesión esté abierta.
+- Las sesiones son un token aleatorio en una cookie `HttpOnly`,
+  `SameSite=Strict` y, por HTTPS, con el prefijo `__Host-`; en la base de datos
+  solo queda su SHA-256. Caducan tras 7 días sin usarse y, en cualquier caso, a
+  los 30, y se cierran todas al cambiar la contraseña o al añadir la primera
+  llave. Detrás de Cloudflare, una sesión que aparece en otro país no vale
+  hasta que se vuelve a entrar. En Ajustes se ven y se pueden cerrar las demás.
+  Cada entrada, fallida o no, queda en la bitácora con su IP.
 - Tras 5 intentos fallidos desde una red hay que esperar 15 minutos. Un equipo
   en el que ya has entrado lleva su propia cuenta: nadie puede dejarte fuera a
-  base de fallar.
+  base de fallar. Las contraseñas se comprueban de dos en dos, para que una
+  avalancha de intentos no se quede con la memoria del servidor.
 - Los pases van firmados, con un secreto distinto para cada app, y nunca en la
   dirección. Quien se haga con el secreto de una no puede entrar en las demás.
 - Toda petición que cambia algo exige una cabecera propia y el mismo origen, y
@@ -277,6 +294,7 @@ timon/
   pendientes.py   tareas y la escritura rápida en castellano
   almacen.py      SQLite: pendientes, notas, bitácora, silencios, métricas, sesiones
   seguridad.py    contraseñas, sesiones, freno a los intentos y clave de Claude
+  llaves.py       llaves de acceso (WebAuthn) y códigos de recuperación
   pases.py        firma los pases que abren las demás apps
   equipo.py       lo que se hace en el equipo cuando se pide: registros, reiniciar, diffs
   web/            servidor HTTP, API, eventos en directo y la web (sin compilación)

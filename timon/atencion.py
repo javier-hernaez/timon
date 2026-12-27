@@ -31,6 +31,7 @@ class Contexto:
     pendientes: list[dict[str, Any]] = field(default_factory=list)
     despliegues: dict[str, dict[str, Any]] = field(default_factory=dict)
     clave_debil: bool = False  # se entra con la de Centinela y es corta o fácil de adivinar
+    sin_llave: bool = False  # sale a internet y para entrar basta la contraseña
     ahora: float = field(default_factory=time.time)
 
     def datos(self, fuente: str) -> dict[str, Any] | None:
@@ -654,11 +655,17 @@ def _pendientes(ctx: Contexto) -> list[dict[str, Any]]:
 
 
 def _acceso(ctx: Contexto) -> list[dict[str, Any]]:
-    if not ctx.clave_debil:
-        return []
-    return [_aviso("timon:clave", "aviso", "timon", "La contraseña de Centinela es débil",
-                   detalle="Ahora abre también Timón y, desde aquí, todas tus apps. Cámbiala por una de al menos "
-                           "16 caracteres, difícil de adivinar. En la terminal: python3 -m centinela clave.")]
+    avisos = []
+    if ctx.sin_llave:
+        avisos.append(_aviso("timon:llave", "aviso", "timon", "Timón se abre solo con la contraseña",
+                             detalle="Quien la consiga entra en todas tus apps. Añade en Ajustes una llave de acceso: se "
+                                     "entra con la cara, la huella o el PIN, y la contraseña sola deja de valer desde internet.",
+                             acciones=[{"tipo": "ir", "vista": "ajustes#llaves", "etiqueta": "Añadir una llave"}]))
+    if ctx.clave_debil:
+        avisos.append(_aviso("timon:clave", "aviso", "timon", "La contraseña de Centinela es débil",
+                             detalle="Ahora abre también Timón y, desde aquí, todas tus apps. Cámbiala por una de al menos "
+                                     "16 caracteres, difícil de adivinar. En la terminal: python3 -m centinela clave."))
+    return avisos
 
 
 def _fuentes(ctx: Contexto) -> list[dict[str, Any]]:

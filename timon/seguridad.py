@@ -7,10 +7,14 @@
 - Las sesiones son un token aleatorio en una cookie HttpOnly; en la base de datos
   solo queda su SHA-256, así que copiar la base no da acceso. Caducan tras 7 días
   sin usarse, a los 30 en cualquier caso, y al cambiar la clave con la que se abrieron.
+  Si una aparece en un país desde el que nunca ha entrado, hay que volver a entrar:
+  es lo que se ve cuando a alguien le roban la cookie.
 - Tras 5 fallos desde una misma red en 15 minutos no se aceptan más intentos de
   entrada durante ese rato, y hay un tope para todas juntas por si cambian de IP.
+  Cada intento se apunta antes de comprobarlo, para que muchos a la vez no se cuelen.
   Un equipo en el que ya se ha entrado lleva su propia cuenta: así, quien prueba
   claves desde fuera no puede dejarte sin entrar.
+- Con una llave de acceso puesta (llaves.py), desde internet la clave sola no basta.
 - Los encargos a Claude piden además otra clave, que solo se crea en la terminal
   (python3 -m timon clave-claude). Cada fallo cierra la sesión que lo intentó;
   3 fallos en una hora bloquean los encargos una hora y 5 en un día los bloquean
@@ -28,8 +32,10 @@ import math
 import os
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from .almacen import Almacen
 
@@ -43,6 +49,7 @@ MAX_INTENTOS_EQUIPO = 10
 MAX_INTENTOS_GLOBAL = 30
 MAX_INTENTOS_DIA = 150
 DURACION_EQUIPO = 390 * 86400
+CONFIRMACION = 5 * 60  # tras confirmar quién eres, lo que dura para cambiar llaves y otras cosas delicadas
 FALLOS_CLAUDE_HORA = 3
 FALLOS_CLAUDE_DIA = 5
 _N, _R, _P = 2**16, 8, 1
@@ -54,8 +61,21 @@ _SIN_AMBIGUOS = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 # ------------------------------------------------------------------ claves
+class Saturado(Exception):
+    """Ya se están comprobando demasiadas claves a la vez."""
+
+
+# Cada comprobación ocupa 64 MB y un núcleo durante una décima: sin un tope, probar muchas a la vez tumbaría el equipo.
+_PLAZAS = threading.BoundedSemaphore(2)
+
+
 def _scrypt(clave: str, sal: bytes, n: int = _N, r: int = _R, p: int = _P) -> bytes:
-    return hashlib.scrypt(clave.encode("utf-8"), salt=sal, n=n, r=r, p=p, maxmem=128 * 1024 * 1024, dklen=32)
+    if not _PLAZAS.acquire(timeout=4):
+        raise Saturado
+    try:
+        return hashlib.scrypt(clave.encode("utf-8"), salt=sal, n=n, r=r, p=p, maxmem=128 * 1024 * 1024, dklen=32)
+    finally:
+        _PLAZAS.release()
 
 
 def cifrar_clave(clave: str) -> str:
@@ -228,30 +248,57 @@ class Sesiones:
     def _clave(self) -> str:
         return self.cerradura.huella() if self.cerradura else ""
 
-    def crear(self, agente: str = "", ip: str = "") -> str:
+    def crear(self, agente: str = "", ip: str = "", metodo: str = "clave", paises: set[str] | None = None) -> str:
         token = secrets.token_urlsafe(32)
         ahora = int(time.time())
         self.almacen.ejecutar(
-            "INSERT INTO sesiones (huella, creada, caduca, agente, ip, usada, clave) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (huella(token), ahora, ahora + INACTIVIDAD_SESION, agente[:200], ip[:64], ahora, self._clave()),
-        )
+            "INSERT INTO sesiones (huella, creada, caduca, agente, ip, usada, clave, metodo, paises, confirmada) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (huella(token), ahora, ahora + INACTIVIDAD_SESION, agente[:200], ip[:64], ahora, self._clave(), metodo,
+             ",".join(sorted(paises or ())), ahora))
         self.almacen.ejecutar("DELETE FROM sesiones WHERE caduca < ?", (ahora,))
         return token
 
-    def valida(self, token: str | None) -> bool:
+    def _fila(self, token: str | None) -> dict[str, Any] | None:
+        """La sesión de ese token, si sigue viva."""
         if not token or len(token) > 100:
-            return False
+            return None
         ahora = int(time.time())
-        fila = self.almacen.uno("SELECT creada, caduca, clave FROM sesiones WHERE huella = ?", (huella(token),))
+        fila = self.almacen.uno("SELECT * FROM sesiones WHERE huella = ?", (huella(token),))
         if not fila or fila["caduca"] < ahora or fila["creada"] + DURACION_SESION < ahora:
-            return False
-        if self.cerradura and fila["clave"] != self._clave():
-            return False
+            return None
+        return None if self.cerradura and fila["clave"] != self._clave() else fila
+
+    def paises(self, token: str | None) -> set[str]:
+        """Los países desde los que ya se ha entrado con esa sesión."""
+        fila = self._fila(token)
+        return set(fila["paises"].split(",")) - {""} if fila else set()
+
+    def situacion(self, token: str | None, pais: str = "") -> str:
+        """«abierta», «cerrada» o, si aparece en un país nuevo, «otro_pais»."""
+        fila = self._fila(token)
+        if not fila or not token:
+            return "cerrada"
+        if pais and fila["paises"] and pais not in fila["paises"].split(","):
+            return "otro_pais"
         # Caduca tras INACTIVIDAD_SESION sin usarse y nunca pasa de DURACION_SESION; se renueva como mucho cada hora.
+        ahora = int(time.time())
         objetivo = min(fila["creada"] + DURACION_SESION, ahora + INACTIVIDAD_SESION)
         if abs(objetivo - fila["caduca"]) > 3600:
             self.almacen.ejecutar("UPDATE sesiones SET caduca = ?, usada = ? WHERE huella = ?", (objetivo, ahora, huella(token)))
-        return True
+        return "abierta"
+
+    def valida(self, token: str | None, pais: str = "") -> bool:
+        return self.situacion(token, pais) == "abierta"
+
+    def confirmar(self, token: str | None) -> None:
+        if token:
+            self.almacen.ejecutar("UPDATE sesiones SET confirmada = ? WHERE huella = ?", (int(time.time()), huella(token)))
+
+    def confirmada(self, token: str | None) -> bool:
+        """Si hace poco que esa sesión ha demostrado quién es: hace falta para lo que cambia la propia seguridad."""
+        fila = self._fila(token)
+        return bool(fila and fila["confirmada"] + CONFIRMACION >= time.time())
 
     def cerrar(self, token: str | None) -> None:
         if token:
@@ -263,11 +310,11 @@ class Sesiones:
 
     def lista(self, actual: str | None = None) -> list[dict[str, object]]:
         filas = self.almacen.consulta(
-            "SELECT huella, creada, caduca, usada, agente, ip, clave FROM sesiones WHERE caduca >= ? ORDER BY usada DESC",
+            "SELECT huella, creada, caduca, usada, agente, ip, metodo, clave FROM sesiones WHERE caduca >= ? ORDER BY usada DESC",
             (int(time.time()),))
         esta = huella(actual) if actual else None
         vigente = self._clave()
-        return [{**{k: f[k] for k in ("creada", "caduca", "usada", "agente", "ip")}, "actual": f["huella"] == esta}
+        return [{**{k: f[k] for k in ("creada", "caduca", "usada", "agente", "ip", "metodo")}, "actual": f["huella"] == esta}
                 for f in filas if not self.cerradura or f["clave"] == vigente]
 
 
@@ -315,8 +362,17 @@ class Limitador:
     def _quien(ip: str, equipo: str | None) -> str:
         return f"equipo:{equipo}" if equipo else _red(ip)
 
-    def bloqueado(self, ip: str, equipo: str | None = None) -> int:
-        """Segundos que faltan para poder volver a intentarlo (0 si puede)."""
+    def intentar(self, ip: str, equipo: str | None = None) -> int:
+        """Apunta un intento. Si ya no quedan, no lo apunta y dice cuántos segundos hay que esperar."""
+        with self.almacen.todo_seguido():
+            espera = self._espera(ip, equipo)
+            if not espera:
+                ahora = int(time.time())
+                self.almacen.ejecutar("INSERT INTO intentos (ip, ts) VALUES (?, ?)", (self._quien(ip, equipo), ahora))
+                self.almacen.ejecutar("DELETE FROM intentos WHERE ts < ?", (ahora - 86400,))
+        return espera
+
+    def _espera(self, ip: str, equipo: str | None) -> int:
         ahora = int(time.time())
         desde = ahora - VENTANA_INTENTOS
         tope = MAX_INTENTOS_EQUIPO if equipo else MAX_INTENTOS_IP
@@ -332,10 +388,6 @@ class Limitador:
         if ajenos and (ajenos["rato"] >= MAX_INTENTOS_GLOBAL or ajenos["dia"] >= MAX_INTENTOS_DIA):
             return 600
         return 0
-
-    def fallo(self, ip: str, equipo: str | None = None) -> None:
-        self.almacen.ejecutar("INSERT INTO intentos (ip, ts) VALUES (?, ?)", (self._quien(ip, equipo), int(time.time())))
-        self.almacen.ejecutar("DELETE FROM intentos WHERE ts < ?", (int(time.time()) - 86400,))
 
     def exito(self, ip: str, equipo: str | None = None) -> None:
         self.almacen.ejecutar("DELETE FROM intentos WHERE ip IN (?, ?)", (self._quien(ip, equipo), _red(ip)))
@@ -389,20 +441,22 @@ class GuardiaClaude:
         if not guardada:
             raise ErrorGuardia(403, "Los encargos a Claude necesitan su propia clave. Créala en la terminal del equipo: "
                                     "python3 -m timon clave-claude")
-        permanente, segundos = self.bloqueo()
-        if permanente:
-            raise ErrorGuardia(423, "Los encargos a Claude están bloqueados por demasiados intentos con una clave mala. "
-                                    "Para volver a usarlos, pon otra clave en la terminal: python3 -m timon clave-claude")
-        if segundos:
-            raise ErrorGuardia(423, f"Demasiados intentos con la clave de Claude. Prueba dentro de {max(1, round(segundos / 60))} min.")
-        if self.restante(token) and not clave:
-            return
-        if not clave:
-            raise ErrorGuardia(403, "Escribe la clave de Claude.")
+        with self.almacen.todo_seguido():
+            permanente, segundos = self.bloqueo()
+            if permanente:
+                raise ErrorGuardia(423, "Los encargos a Claude están bloqueados por demasiados intentos con una clave mala. "
+                                        "Para volver a usarlos, pon otra clave en la terminal: python3 -m timon clave-claude")
+            if segundos:
+                raise ErrorGuardia(423, f"Demasiados intentos con la clave de Claude. Prueba dentro de {max(1, round(segundos / 60))} min.")
+            if not clave:
+                if self.restante(token):
+                    return
+                raise ErrorGuardia(403, "Escribe la clave de Claude.")
+            intento = self.almacen.ejecutar("INSERT INTO intentos_claude (ip, ts) VALUES (?, ?)", (ip[:64], int(time.time())))
         if len(clave) > 1024 or not comprobar_clave(clave, guardada):
-            self.almacen.ejecutar("INSERT INTO intentos_claude (ip, ts) VALUES (?, ?)", (ip[:64], int(time.time())))
             time.sleep(0.5)
             raise ErrorGuardia(401, "Esa no es la clave de Claude. Por seguridad se ha cerrado la sesión.", cerrar_sesion=True)
+        self.almacen.ejecutar("DELETE FROM intentos_claude WHERE rowid = ?", (intento,))
         if token:
             hasta = int(time.time()) + minutos * 60
             self.almacen.ejecutar("UPDATE sesiones SET claude_hasta = ? WHERE huella = ?", (hasta, huella(token)))

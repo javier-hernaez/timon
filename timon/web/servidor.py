@@ -9,6 +9,10 @@ Defensas, además de la clave y las sesiones (ver seguridad.py):
   tampoco responde a peticiones de otras webs (Sec-Fetch-Site).
 - Cabeceras estrictas (CSP sin nada en línea, sin marcos, aislamiento entre
   orígenes), tope de conexiones a la vez y tiempo máximo para mandar la petición.
+- Por HTTPS las cookies llevan el prefijo __Host-: ninguna otra web del mismo
+  dominio puede ponerlas ni cambiarlas.
+- Lo que cambia la propia seguridad (las llaves de acceso) pide confirmar quién
+  eres si hace más de cinco minutos de la última vez.
 - /abrir/<app> entrega a cada app un pase firmado (ver pases.py); es la única
   página que puede mandar un formulario fuera, y solo a esa app.
 - Los encargos a Claude piden una clave aparte y solo se aceptan desde el propio
@@ -40,6 +44,7 @@ from ..claude import ErrorEncargo
 from ..equipo import ErrorEquipo
 from ..fuentes.docker import nombre_valido
 from ..fuentes.systemd import unidad_valida
+from ..llaves import ErrorLlave, Llaves
 from ..nucleo import Timon
 from ..pendientes import ErrorValidacion, analizar
 from ..seguridad import (
@@ -51,6 +56,7 @@ from ..seguridad import (
     ErrorGuardia,
     GuardiaClaude,
     Limitador,
+    Saturado,
     Sesiones,
     comprobar_clave,
     guardar_clave,
@@ -62,8 +68,8 @@ from ..seguridad import (
 log = logging.getLogger("timon.web")
 
 ESTATICOS = Path(__file__).parent / "estaticos"
-COOKIE = "timon_sesion"
-COOKIE_EQUIPO = "timon_equipo"
+COOKIE = "timon"
+COOKIE_EQUIPO = "timon-equipo"
 MAX_CUERPO = 64 * 1024
 MAX_SSE = 40
 MAX_CONEXIONES = 120
@@ -116,10 +122,11 @@ COMPRIMIBLES = ("application/json", "text/", "application/javascript", "image/sv
 
 
 class ErrorHTTP(Exception):
-    def __init__(self, estado: int, mensaje: str) -> None:
+    def __init__(self, estado: int, mensaje: str, **datos: Any) -> None:
         super().__init__(mensaje)
         self.estado = estado
         self.mensaje = mensaje
+        self.datos = datos
 
 
 class Peticion:
@@ -141,6 +148,13 @@ class Peticion:
         except Exception:
             return {}
         return {k: v.value for k, v in galleta.items()}
+
+    def galleta(self, nombre: str) -> str | None:
+        """El valor de una cookie de Timón. Por HTTPS solo vale la que lleva el prefijo __Host-."""
+        return self.cookies.get(self.nombre_galleta(nombre))
+
+    def nombre_galleta(self, nombre: str) -> str:
+        return f"__Host-{nombre}" if self.https else nombre
 
     def json(self) -> dict[str, Any]:
         if self._cuerpo is None:
@@ -192,6 +206,22 @@ class Peticion:
             return False
 
     @property
+    def pais(self) -> str:
+        """El país desde el que se entra, según Cloudflare; vacío si no se sabe."""
+        pais = (self.cabeceras.get("CF-IPCountry") or "").strip().upper()
+        return pais if re.fullmatch(r"[A-Z][A-Z0-9]", pais) and pais != "XX" else ""
+
+    @property
+    def anfitrion(self) -> str:
+        """El nombre por el que se entra, sin puerto."""
+        return urlsplit("//" + (self.cabeceras.get("Host") or "").strip().lower()).hostname or ""
+
+    @property
+    def origen(self) -> str:
+        """El origen de la web tal como lo ve el navegador (https://timon.ejemplo.com)."""
+        return f"{'https' if self.https else 'http'}://{(self.cabeceras.get('Host') or '').strip().lower()}"
+
+    @property
     def https(self) -> bool:
         return (self.cabeceras.get("X-Forwarded-Proto") == "https"
                 or '"https"' in (self.cabeceras.get("CF-Visitor") or ""))
@@ -225,6 +255,7 @@ class Api:
         self.sesiones = Sesiones(timon.almacen, self.cerradura)
         self.limitador = Limitador(timon.almacen)
         self.equipos = Equipos(rutas.fichero_secreto())
+        self.llaves = Llaves(timon.almacen, rutas.fichero_secreto())
         self.guardia = GuardiaClaude(timon.almacen, rutas.fichero_clave_claude())
         self.hosts: set[str] = set()
         self.sse_activos = threading.BoundedSemaphore(MAX_SSE)
@@ -243,6 +274,15 @@ class Api:
         r("POST", "/api/entrar", Api.entrar, False)
         r("POST", "/api/salir", Api.salir, False)
         r("POST", "/api/clave", Api.clave, False)
+        r("POST", "/api/llave/reto", Api.reto_entrar, False)
+        r("POST", "/api/llave/entrar", Api.entrar_con_llave, False)
+        r("POST", "/api/confirmar/reto", Api.reto_confirmar)
+        r("POST", "/api/confirmar", Api.confirmar)
+        r("GET", "/api/llaves", Api.lista_llaves)
+        r("POST", "/api/llaves/reto", Api.reto_llave)
+        r("POST", "/api/llaves", Api.crear_llave)
+        r("POST", "/api/llaves/codigos", Api.codigos)
+        r("DELETE", r"/api/llaves/(?P<id>[A-Za-z0-9_-]{20,1400})", Api.quitar_llave)
         r("GET", "/api/sesiones", Api.lista_sesiones)
         r("POST", "/api/sesiones/cerrar-otras", Api.cerrar_otras)
         r("GET", "/api/estado", Api.estado)
@@ -285,7 +325,7 @@ class Api:
         return (peticion.cabeceras.get("Host") or "").strip().lower() in self.hosts
 
     def sesion_valida(self, peticion: Peticion) -> bool:
-        return self.sesiones.valida(peticion.cookies.get(COOKIE))
+        return self.sesiones.valida(peticion.galleta(COOKIE), peticion.pais)
 
     def salud(self, peticion: Peticion) -> Respuesta:
         """503 si el panel se ha quedado parado. No pide sesión, así que el motivo solo va al registro."""
@@ -293,62 +333,137 @@ class Api:
         return Respuesta({"ok": bien, "version": __version__}, 200 if bien else 503)
 
     def sesion(self, peticion: Peticion) -> Respuesta:
+        situacion = self.sesiones.situacion(peticion.galleta(COOKIE), peticion.pais)
         return Respuesta({
-            "autenticado": self.sesion_valida(peticion),
+            "autenticado": situacion == "abierta",
+            "otro_pais": situacion == "otro_pais",
             "tiene_clave": self.cerradura.puesta,
             "clave_de_centinela": self.cerradura.es_de_centinela,
+            "pide_llave": self._pide_llave(peticion),
             "local": peticion.es_local,
             "version": __version__,
         })
 
     @staticmethod
     def _galleta(peticion: Peticion, valor: str, edad: int, nombre: str = COOKIE) -> str:
-        partes = [f"{nombre}={valor}", "Path=/", "HttpOnly", "SameSite=Strict", f"Max-Age={edad}"]
+        partes = [f"{peticion.nombre_galleta(nombre)}={valor}", "Path=/", "HttpOnly", "SameSite=Strict", f"Max-Age={edad}"]
         if peticion.https:
             partes.append("Secure")
         return "; ".join(partes)
 
-    def _abrir_sesion(self, peticion: Peticion) -> Respuesta:
-        """Sesión nueva, y la marca de que en este equipo ya se ha entrado alguna vez."""
-        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), peticion.ip)
-        marca = peticion.cookies.get(COOKIE_EQUIPO)
+    def _abrir_sesion(self, peticion: Peticion, metodo: str) -> Respuesta:
+        """Sesión nueva en lugar de la que hubiera, y la marca de que en este equipo ya se ha entrado alguna vez."""
+        anterior = peticion.galleta(COOKIE)
+        paises = self.sesiones.paises(anterior) | ({peticion.pais} if peticion.pais else set())
+        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), peticion.ip, metodo, paises)
+        self.sesiones.cerrar(anterior)
+        marca = peticion.galleta(COOKIE_EQUIPO)
         if not self.equipos.reconocer(marca):
             marca = self.equipos.nuevo()
+        como = {"clave": "con la contraseña", "llave": "con una llave de acceso", "codigo": "con un código de recuperación"}[metodo]
+        self._anotar(peticion, "aviso" if metodo == "codigo" else "info", f"Entrada en Timón {como} desde {peticion.ip}")
         return Respuesta({"ok": True}, cabeceras={"Set-Cookie": [
             self._galleta(peticion, token, DURACION_SESION), self._galleta(peticion, str(marca), DURACION_EQUIPO, COOKIE_EQUIPO)]})
 
-    def entrar(self, peticion: Peticion) -> Respuesta:
-        ip, equipo = peticion.ip, self.equipos.reconocer(peticion.cookies.get(COOKIE_EQUIPO))
-        espera = self.limitador.bloqueado(ip, equipo)
-        if espera:
-            minutos = max(1, round(espera / 60))
-            raise ErrorHTTP(429, f"Demasiados intentos. Prueba otra vez dentro de {minutos} min.")
+    def _anotar(self, peticion: Peticion, nivel: str, texto: str) -> None:
+        """A la bitácora, con quién ha sido, y al momento a las páginas abiertas."""
+        detalle = {"ip": peticion.ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]}
+        if peticion.pais:
+            detalle["pais"] = peticion.pais
+        self.timon.estado.emitir("bitacora", self.timon.almacen.anotar(nivel, "seguridad", texto, detalle=detalle))
+
+    # ------------------------------------------------------- quién eres
+    def _pide_llave(self, peticion: Peticion) -> bool:
+        """Desde internet, con una llave puesta, la contraseña sola no basta. En el propio equipo, sí."""
+        return not peticion.es_local and self.llaves.hay(peticion.anfitrion)
+
+    def _probar_clave(self, peticion: Peticion) -> str:
+        """Comprueba la contraseña (y el código, si hace falta) y devuelve cómo se ha entrado."""
         if not self.cerradura.puesta:
             raise ErrorHTTP(409, "Todavía no hay contraseña. Créala con: python3 -m timon clave")
-        clave = str(peticion.json().get("clave") or "")
-        if not self.cerradura.abre(clave):
-            self.limitador.fallo(ip, equipo)
-            self.timon.almacen.anotar("aviso", "seguridad", f"Intento de entrar con una contraseña mala desde {ip}", detalle={"ip": ip})
+        datos = peticion.json()
+        clave, codigo = str(datos.get("clave") or ""), datos.get("codigo")
+        con_codigo = self._pide_llave(peticion)
+        ip, equipo = self._intentar(peticion)
+        if not self.cerradura.abre(clave) or (con_codigo and not self.llaves.gastar_codigo(codigo)):
+            # No se dice cuál de las dos falla: sería confirmar la contraseña a quien la está adivinando.
+            self._anotar(peticion, "aviso", f"Intento de entrar con {'una contraseña o un código malos' if con_codigo else 'una contraseña mala'} desde {ip}")
             time.sleep(0.4)
-            raise ErrorHTTP(401, "Esa no es la contraseña.")
+            raise ErrorHTTP(401, "La contraseña o el código no son buenos." if con_codigo else "Esa no es la contraseña.")
         self.limitador.exito(ip, equipo)
-        self.timon.almacen.anotar("info", "seguridad", f"Entrada en Timón desde {ip}",
-                                  detalle={"ip": ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]})
         # A la de Centinela no le pone requisitos Timón, y desde aquí abre todas las apps: si es débil, se avisa.
         self.timon.anotar_clave_debil(self.cerradura.es_de_centinela and bool(problemas_clave(clave, MINIMO_PANEL)))
-        return self._abrir_sesion(peticion)
+        return "codigo" if con_codigo else "clave"
+
+    def _probar_llave(self, peticion: Peticion, para: str) -> str:
+        """Comprueba lo que ha firmado una llave de acceso y devuelve su nombre."""
+        ip, equipo = self._intentar(peticion)
+        try:
+            nombre = self.llaves.comprobar(peticion.json(), peticion.anfitrion, peticion.origen, para)
+        except ErrorLlave as error:
+            self._anotar(peticion, "aviso", f"Llave de acceso rechazada desde {ip}: {error}")
+            raise ErrorHTTP(401, "Timón no ha podido comprobar esa llave. Prueba otra vez.") from error
+        self.limitador.exito(ip, equipo)
+        return nombre
+
+    def _intentar(self, peticion: Peticion) -> tuple[str, str | None]:
+        ip, equipo = peticion.ip, self.equipos.reconocer(peticion.galleta(COOKIE_EQUIPO))
+        espera = self.limitador.intentar(ip, equipo)
+        if espera:
+            raise ErrorHTTP(429, f"Demasiados intentos. Prueba otra vez dentro de {max(1, round(espera / 60))} min.")
+        return ip, equipo
+
+    def entrar(self, peticion: Peticion) -> Respuesta:
+        return self._abrir_sesion(peticion, self._probar_clave(peticion))
+
+    def reto_entrar(self, peticion: Peticion) -> Respuesta:
+        return Respuesta(self.llaves.pedir_firma(peticion.anfitrion, "entrar"))
+
+    def entrar_con_llave(self, peticion: Peticion) -> Respuesta:
+        self._probar_llave(peticion, "entrar")
+        return self._abrir_sesion(peticion, "llave")
+
+    def _para(self, peticion: Peticion, que: str) -> str:
+        """Un reto pedido con una sesión solo vale en esa sesión."""
+        return f"{que}:{huella(peticion.galleta(COOKIE) or '')}"
+
+    def reto_confirmar(self, peticion: Peticion) -> Respuesta:
+        return Respuesta(self.llaves.pedir_firma(peticion.anfitrion, self._para(peticion, "confirmar")))
+
+    def confirmar(self, peticion: Peticion) -> Respuesta:
+        """Demostrar otra vez quién eres, con la llave o con la contraseña, sin abrir otra sesión."""
+        try:
+            if peticion.json().get("firma"):
+                self._probar_llave(peticion, self._para(peticion, "confirmar"))
+            else:
+                self._probar_clave(peticion)
+        except ErrorHTTP as error:
+            # Un 401 querría decir que la sesión ya no vale, y sigue abierta.
+            raise ErrorHTTP(403 if error.estado == 401 else error.estado, error.mensaje) from error
+        self.sesiones.confirmar(peticion.galleta(COOKIE))
+        return Respuesta({"ok": True})
+
+    def _exigir_confirmada(self, peticion: Peticion) -> None:
+        if not self.sesiones.confirmada(peticion.galleta(COOKIE)):
+            raise ErrorHTTP(403, "Confirma antes que eres tú.", confirmar=True)
 
     def salir(self, peticion: Peticion) -> Respuesta:
-        self.sesiones.cerrar(peticion.cookies.get(COOKIE))
-        return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, "", 0)})
+        self.sesiones.cerrar(peticion.galleta(COOKIE))
+        self._sesiones_cambiadas()
+        # Lo que el navegador se haya guardado de Timón se va con la sesión.
+        return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, "", 0), "Clear-Site-Data": '"cache"'})
+
+    def _sesiones_cambiadas(self) -> None:
+        """Despierta a las páginas abiertas: las que se hayan quedado sin sesión dejan de recibir datos en el acto."""
+        self.timon.estado.emitir("sesiones", None)
 
     def lista_sesiones(self, peticion: Peticion) -> Respuesta:
-        return Respuesta({"sesiones": self.sesiones.lista(peticion.cookies.get(COOKIE))})
+        return Respuesta({"sesiones": self.sesiones.lista(peticion.galleta(COOKIE))})
 
     def cerrar_otras(self, peticion: Peticion) -> Respuesta:
-        cerradas = self.sesiones.cerrar_todas(menos=peticion.cookies.get(COOKIE))
-        self.timon.almacen.anotar("info", "seguridad", f"Cerradas las demás sesiones de Timón desde {peticion.ip}",
-                                  detalle={"ip": peticion.ip})
+        cerradas = self.sesiones.cerrar_todas(menos=peticion.galleta(COOKIE))
+        self._sesiones_cambiadas()
+        self._anotar(peticion, "info", f"Cerradas las demás sesiones de Timón desde {peticion.ip}")
         return Respuesta({"cerradas": cerradas})
 
     def clave(self, peticion: Peticion) -> Respuesta:
@@ -359,8 +474,10 @@ class Api:
         if self.cerradura.puesta:
             if not self.sesion_valida(peticion):
                 raise ErrorHTTP(401, "Entra primero.")
+            ip, equipo = self._intentar(peticion)
             if not self.cerradura.abre(str(datos.get("actual") or "")):
                 raise ErrorHTTP(403, "La contraseña actual no es correcta.")
+            self.limitador.exito(ip, equipo)
         elif not peticion.es_local:
             raise ErrorHTTP(403, "La primera contraseña solo se puede crear desde el propio equipo.")
         problemas = problemas_clave(nueva, MINIMO_PANEL)
@@ -370,9 +487,58 @@ class Api:
         if de_claude and comprobar_clave(nueva, de_claude):
             raise ErrorHTTP(400, "La contraseña del panel tiene que ser distinta de la de Claude.")
         guardar_clave(rutas.fichero_clave(), nueva)  # las sesiones abiertas con la anterior dejan de valer
-        self.timon.almacen.anotar("aviso", "seguridad", f"Contraseña del panel cambiada desde {peticion.ip}; sesiones cerradas",
-                                  detalle={"ip": peticion.ip})
-        return self._abrir_sesion(peticion)
+        self._sesiones_cambiadas()
+        self._anotar(peticion, "aviso", f"Contraseña del panel cambiada desde {peticion.ip}; sesiones cerradas")
+        return self._abrir_sesion(peticion, "clave")
+
+    # --------------------------------------------------- llaves de acceso
+    def lista_llaves(self, peticion: Peticion) -> Respuesta:
+        aqui = peticion.anfitrion
+        return Respuesta({
+            "llaves": [{**{k: f[k] for k in ("id", "nombre", "creada", "usada")}, "aqui": f["rp"] == aqui, "para": f["rp"]}
+                       for f in self.llaves.lista()],
+            "codigos": self.llaves.codigos_que_quedan(),
+            "confirmada": self.sesiones.confirmada(peticion.galleta(COOKIE)),
+        })
+
+    def reto_llave(self, peticion: Peticion) -> Respuesta:
+        self._exigir_confirmada(peticion)
+        return Respuesta(self.llaves.pedir_nueva(peticion.anfitrion, self._para(peticion, "crear")))
+
+    def crear_llave(self, peticion: Peticion) -> Respuesta:
+        self._exigir_confirmada(peticion)
+        datos, primera = peticion.json(), not self.llaves.hay()
+        nombre = str(datos.get("nombre") or "")
+        try:
+            self.llaves.anadir(datos, nombre, peticion.anfitrion, peticion.origen, self._para(peticion, "crear"))
+        except ErrorLlave as error:
+            log.warning("no se ha podido añadir una llave: %s", error)
+            raise ErrorHTTP(400, f"No se ha podido añadir la llave: {error}.") from error
+        self._anotar(peticion, "aviso", f"Llave de acceso añadida desde {peticion.ip}")
+        codigos = None
+        if primera:
+            # Las sesiones que se abrieron solo con la contraseña ya no cumplen lo que se pide para entrar.
+            codigos = self.llaves.codigos_nuevos()
+            self.sesiones.cerrar_todas(menos=peticion.galleta(COOKIE))
+            self._sesiones_cambiadas()
+        self.timon.recomponer()
+        return Respuesta({"codigos": codigos}, 201)
+
+    def codigos(self, peticion: Peticion) -> Respuesta:
+        self._exigir_confirmada(peticion)
+        if not self.llaves.hay():
+            raise ErrorHTTP(409, "Los códigos acompañan a una llave de acceso. Añade antes una.")
+        self._anotar(peticion, "aviso", f"Códigos de recuperación nuevos, pedidos desde {peticion.ip}")
+        return Respuesta({"codigos": self.llaves.codigos_nuevos()})
+
+    def quitar_llave(self, peticion: Peticion) -> Respuesta:
+        self._exigir_confirmada(peticion)
+        nombre = self.llaves.quitar(peticion.parametros["id"])
+        if not nombre:
+            raise ErrorHTTP(404, "Esa llave ya no está.")
+        self._anotar(peticion, "aviso", f"Llave de acceso «{nombre}» quitada desde {peticion.ip}")
+        self.timon.recomponer()
+        return Respuesta({"ok": True})
 
     # ---------------------------------------------------------------- abrir
     def abrir(self, peticion: Peticion) -> Respuesta:
@@ -636,7 +802,7 @@ class Api:
     def _autorizar_claude(self, peticion: Peticion, cuerpo: dict[str, Any]) -> Respuesta | None:
         """None si puede encargar; si no, la respuesta de error (que puede cerrar la sesión)."""
         self._poder_encargar(peticion)
-        token = peticion.cookies.get(COOKIE)
+        token = peticion.galleta(COOKIE)
         clave = cuerpo.get("clave_claude")
         try:
             self.guardia.autorizar(token, clave if isinstance(clave, str) else None, peticion.ip,
@@ -645,10 +811,8 @@ class Api:
             if not error.cerrar_sesion:
                 return Respuesta({"error": error.mensaje}, error.estado)
             self.sesiones.cerrar(token)
-            evento = self.timon.almacen.anotar(
-                "critico", "seguridad", f"Clave de Claude incorrecta desde {peticion.ip}: sesión cerrada",
-                detalle={"ip": peticion.ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]})
-            self.timon.estado.emitir("bitacora", evento)
+            self._sesiones_cambiadas()
+            self._anotar(peticion, "critico", f"Clave de Claude incorrecta desde {peticion.ip}: sesión cerrada")
             return Respuesta({"error": error.mensaje}, error.estado, cabeceras={"Set-Cookie": self._galleta(peticion, "", 0)})
         return None
 
@@ -658,11 +822,11 @@ class Api:
     def claude(self, peticion: Peticion) -> Respuesta:
         resumen = self.timon.claude.resumen()
         resumen["aqui"] = self._red_de_confianza(peticion)
-        resumen.update(self.guardia.estado(peticion.cookies.get(COOKIE)))
+        resumen.update(self.guardia.estado(peticion.galleta(COOKIE)))
         return Respuesta({"resumen": resumen, "encargos": self.timon.claude.lista()})
 
     def bloquear_claude(self, peticion: Peticion) -> Respuesta:
-        token = peticion.cookies.get(COOKIE)
+        token = peticion.galleta(COOKIE)
         if token:
             self.timon.almacen.ejecutar("UPDATE sesiones SET claude_hasta = 0 WHERE huella = ?", (huella(token),))
         return Respuesta({"ok": True})
@@ -759,6 +923,8 @@ class Api:
             inicio = time.time()
             while time.time() - inicio < 3600:
                 mensajes = self.timon.estado.esperar(desde, 20)
+                if not self.sesion_valida(peticion):  # cerrada desde aquí o desde otro equipo
+                    break
                 if not mensajes:
                     manejador.wfile.write(b": latido\n\n")
                 for secuencia, tipo, datos in mensajes:
@@ -855,7 +1021,9 @@ class Manejador(BaseHTTPRequestHandler):
                 raise ErrorHTTP(404, "No existe.")
             self.responder(self.api.web(peticion), cabeza)
         except ErrorHTTP as error:
-            self.responder(Respuesta({"error": error.mensaje}, error.estado), cabeza)
+            self.responder(Respuesta({"error": error.mensaje, **error.datos}, error.estado), cabeza)
+        except Saturado:
+            self.responder(Respuesta({"error": "Hay demasiadas entradas a la vez. Prueba otra vez en un momento."}, 503), cabeza)
         except ErrorEquipo as error:
             self.responder(Respuesta({"error": str(error)}, 502), cabeza)
         except (BrokenPipeError, ConnectionResetError):

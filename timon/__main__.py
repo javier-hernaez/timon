@@ -7,6 +7,8 @@
     python3 -m timon clave-claude   pone la clave aparte para los encargos a Claude
                                     (--generar: la inventa Timón; --quitar: desactiva los encargos)
     python3 -m timon sesiones   lista las sesiones abiertas (--cerrar: las cierra todas)
+    python3 -m timon llaves     lista las llaves de acceso (--codigos: crea códigos de recuperación
+                                nuevos; --quitar: las quita todas y vuelve a bastar la contraseña)
     python3 -m timon rutas      dice dónde están la configuración y los datos
     python3 -m timon resumen    imprime en la terminal lo que te toca
     python3 -m timon demo       panel con datos inventados, sin tocar nada real
@@ -26,6 +28,7 @@ from pathlib import Path
 
 from . import __version__, config, pases, rutas
 from .almacen import Almacen
+from .llaves import Llaves
 from .seguridad import (
     MINIMO_CLAUDE,
     MINIMO_PANEL,
@@ -175,6 +178,28 @@ def _sesiones(cerrar: bool) -> int:
     return 0
 
 
+def _llaves(quitar: bool, codigos: bool) -> int:
+    rutas.preparar()
+    llaves = Llaves(Almacen(rutas.base_de_datos()), rutas.fichero_secreto())
+    lista = llaves.lista()
+    if not lista:
+        print("No hay llaves de acceso. Se añaden desde la web, en Ajustes.")
+        return 0
+    if quitar:
+        print(f"Quitadas {llaves.quitar_todas()} llaves. Para entrar en Timón vuelve a bastar la contraseña.")
+        return 0
+    if codigos:
+        print("Códigos de recuperación (los de antes ya no valen y estos no se vuelven a mostrar). Con la contraseña y uno de\n"
+              "ellos se entra si pierdes la llave; cada uno vale una vez:\n")
+        print("\n".join(f"    {codigo}" for codigo in llaves.codigos_nuevos()))
+        return 0
+    for llave in lista:
+        usada = time.strftime("usada el %d-%m-%Y %H:%M", time.localtime(llave["usada"])) if llave["usada"] else "sin usar"
+        print(f"- {llave['nombre']}, para {llave['rp']}, creada el {time.strftime('%d-%m-%Y', time.localtime(llave['creada']))}, {usada}")
+    print(f"Códigos de recuperación sin usar: {llaves.codigos_que_quedan()}")
+    return 0
+
+
 def _resumen(cfg: config.Config, almacen: Almacen) -> int:
     """Una pasada por todas las fuentes y el resultado en texto, para la terminal."""
     from .nucleo import Timon
@@ -199,13 +224,15 @@ def _resumen(cfg: config.Config, almacen: Almacen) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="timon", description="Panel de mando de tus apps, tu código y tu servidor.")
     parser.add_argument("orden", nargs="?", default="servir",
-                        choices=["servir", "clave", "clave-claude", "pase", "sesiones", "rutas", "resumen", "demo"])
+                        choices=["servir", "clave", "clave-claude", "llaves", "pase", "sesiones", "rutas", "resumen", "demo"])
     parser.add_argument("app", nargs="?", help="pase: el id de la app en timon.toml")
     parser.add_argument("--en", metavar="FICHERO", help="pase: dónde dejar el secreto para que la app lo lea")
     parser.add_argument("--variable", help="pase: escribirlo en el fichero como VARIABLE=secreto (para un .env)")
     parser.add_argument("--nuevo", action="store_true", help="pase: cambia el secreto por otro")
     parser.add_argument("--generar", action="store_true", help="clave-claude: crea una clave aleatoria")
-    parser.add_argument("--quitar", action="store_true", help="clave-claude: quita la clave (desactiva los encargos)")
+    parser.add_argument("--quitar", action="store_true", help="clave-claude: quita la clave (desactiva los encargos); "
+                                                              "llaves: quita todas las llaves de acceso")
+    parser.add_argument("--codigos", action="store_true", help="llaves: crea códigos de recuperación nuevos")
     parser.add_argument("--cerrar", action="store_true", help="sesiones: cierra todas las sesiones abiertas")
     parser.add_argument("--escuchar", help="host:puerto (sustituye al de la configuración)")
     parser.add_argument("-v", "--detalle", action="store_true", help="registro detallado")
@@ -218,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
         return _clave_claude(args.generar, args.quitar)
     if args.orden == "sesiones":
         return _sesiones(args.cerrar)
+    if args.orden == "llaves":
+        return _llaves(args.quitar, args.codigos)
     if args.orden == "rutas":
         print(f"Configuración: {rutas.fichero_config()}")
         print(f"Datos:         {rutas.carpeta_datos()}")

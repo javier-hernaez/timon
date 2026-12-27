@@ -209,6 +209,75 @@ class Navegador:
         pagina.get_by_role("button", name="Crear y entrar").click()
         expect(pagina.locator(".indice")).to_be_visible()
 
+    # -------------------------------------------------- llaves de acceso
+    def desde_internet(self) -> Page:
+        """Una página que entra como por el túnel, en un equipo con un lector de huella de mentira."""
+        if self.motor != "chromium":
+            self.skipTest("solo Chromium deja poner un dispositivo de mentira")
+        antes = TIMON.almacen.consulta("SELECT * FROM sesiones")
+
+        def como_estaba() -> None:
+            for tabla in ("llaves", "codigos", "sesiones"):
+                TIMON.almacen.ejecutar(f"DELETE FROM {tabla}")
+            for fila in antes:
+                TIMON.almacen.ejecutar(f"INSERT INTO sesiones ({','.join(fila)}) VALUES ({','.join('?' * len(fila))})", fila.values())
+
+        self.addCleanup(como_estaba)
+        # Las llaves no valen para una IP: hay que entrar por un nombre.
+        self.base = self.base.replace("127.0.0.1", "localhost")
+        pagina = self.abrir_navegador(sesion=False, extra_http_headers={"CF-Connecting-IP": "198.51.100.7"})
+        dispositivo = pagina.context.new_cdp_session(pagina)
+        dispositivo.send("WebAuthn.enable")
+        dispositivo.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+            "isUserVerified": True, "automaticPresenceSimulation": True}})
+        pagina.goto(f"{self.base}/ajustes#llaves")
+        pagina.locator("#clave").fill(CLAVE)
+        pagina.locator("#clave").press("Enter")
+        expect(pagina.locator("#llaves")).to_be_visible()
+        return pagina
+
+    def anadir_llave(self, pagina: Page) -> list[str]:
+        pagina.locator("#llaves").get_by_role("button", name="Añadir una llave").click()
+        dialogo = self.abierto(".dialogo")
+        dialogo.locator("input").fill("Mi portátil")
+        dialogo.get_by_role("button", name="Crear la llave").click()
+        expect(dialogo.locator(".codigos li")).to_have_count(10)
+        codigos = dialogo.locator(".codigos li").all_inner_texts()
+        dialogo.get_by_role("button", name="Ya los he guardado").click()
+        expect(pagina.locator("#llaves .lista")).to_contain_text("Mi portátil")
+        return codigos
+
+    def test_entrar_con_una_llave_de_acceso(self) -> None:
+        pagina = self.desde_internet()
+        self.anadir_llave(pagina)
+        expect(pagina.locator("#llaves")).to_contain_text("Quedan 10 sin usar")
+        pagina.get_by_role("button", name="Salir").click()
+        expect(pagina.locator("#clave")).to_have_count(0)
+        pagina.get_by_role("button", name="Entrar con la llave de acceso").click()
+        expect(pagina.locator("#llaves")).to_contain_text("usada")
+        # Rato después, para quitarla hay que demostrar otra vez quién se es.
+        TIMON.almacen.ejecutar("UPDATE sesiones SET confirmada = 0")
+        pagina.locator("#llaves").get_by_role("button", name="Quitar").click()
+        pagina.locator(".dialogo").get_by_role("button", name="Quitar").click()
+        self.abierto(".dialogo").get_by_role("button", name="Usar la llave").click()
+        expect(pagina.locator("#llaves .lista")).to_have_count(0)
+        expect(pagina.locator("#llaves").get_by_role("button", name="Añadir una llave")).to_be_visible()
+
+    def test_entrar_sin_la_llave_con_un_codigo(self) -> None:
+        pagina = self.desde_internet()
+        codigos = self.anadir_llave(pagina)
+        pagina.get_by_role("button", name="Salir").click()
+        pagina.get_by_role("button", name="Usar la contraseña y un código").click()
+        pagina.locator("#clave").fill(CLAVE)
+        pagina.get_by_label("Código de recuperación").fill("no-es-este")
+        pagina.get_by_role("button", name="Entrar", exact=True).click()
+        expect(pagina.locator("#error")).to_have_text("La contraseña o el código no son buenos.")
+        pagina.locator("#clave").fill(CLAVE)
+        pagina.get_by_label("Código de recuperación").fill(codigos[3])
+        pagina.get_by_role("button", name="Entrar", exact=True).click()
+        expect(pagina.locator("#llaves")).to_contain_text("Quedan 9 sin usar")
+
     # ----------------------------------------------------------- páginas
     def sobra(self) -> int:
         """Lo que se sale la página a lo ancho, dando tiempo a que las gráficas se ajusten al tamaño nuevo."""

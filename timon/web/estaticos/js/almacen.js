@@ -4,7 +4,7 @@ import { useEffect, useState } from "./preact.js";
 const oyentes = new Set();
 
 export const estado = {
-  sesion: null,        // { autenticado, tiene_clave, clave_de_centinela, local, version }
+  sesion: null,        // { autenticado, otro_pais, tiene_clave, clave_de_centinela, pide_llave, local, version }
   datos: null,         // /api/estado
   metricas: null,      // medidas en vivo del servidor
   historial: null,     // las de las últimas 24 horas
@@ -40,11 +40,15 @@ export function useEstado() {
 
 // ----------------------------------------------------------- peticiones
 class ErrorApi extends Error {
-  constructor(mensaje, estadoHttp) {
+  constructor(mensaje, estadoHttp, datos) {
     super(mensaje);
     this.estado = estadoHttp;
+    this.datos = datos;
   }
 }
+
+// Aquí un 401 es «esa contraseña no» y no «te has quedado sin sesión».
+const PARA_ENTRAR = new Set(["/api/entrar", "/api/llave/entrar"]);
 
 function sesionPerdida() {
   cambiar({ sesion: { ...(estado.sesion || {}), autenticado: false } });
@@ -66,7 +70,7 @@ export async function api(ruta, { metodo = "GET", cuerpo, señal } = {}) {
     if (error.name === "AbortError") throw error;
     throw new ErrorApi("No hay conexión con Timón. Comprueba tu red o prueba otra vez en un momento.", 0);
   }
-  if (respuesta.status === 401 && ruta !== "/api/entrar") sesionPerdida();
+  if (respuesta.status === 401 && !PARA_ENTRAR.has(ruta)) sesionPerdida();
   if (respuesta.status === 204 || respuesta.status === 304) return null;
   let datos = null;
   try {
@@ -74,7 +78,7 @@ export async function api(ruta, { metodo = "GET", cuerpo, señal } = {}) {
   } catch {
     datos = null;
   }
-  if (!respuesta.ok) throw new ErrorApi(datos?.error || `Timón ha respondido con un error ${respuesta.status}.`, respuesta.status);
+  if (!respuesta.ok) throw new ErrorApi(datos?.error || `Timón ha respondido con un error ${respuesta.status}.`, respuesta.status, datos);
   return datos;
 }
 

@@ -17,6 +17,7 @@ export const RINCONES = [
   { a: "/servidor#copias", texto: "Copias de seguridad", de: "Servidor", icono: "copia" },
   { a: "/servidor#encendidos", texto: "Encendidos y apagones", de: "Servidor", icono: "rayo" },
   { a: "/servidor#espacio", texto: "Espacio de Docker", de: "Servidor", icono: "contenedor" },
+  { a: "/ajustes#llaves", texto: "Llaves de acceso", de: "Ajustes", icono: "llave" },
   { a: "/ajustes#sesiones", texto: "Sesiones abiertas", de: "Ajustes", icono: "candado" },
   { a: "/ajustes#teclado", texto: "Atajos de teclado", de: "Ajustes", icono: "tecla" },
   { a: "/ajustes#datos", texto: "De dónde salen los datos", de: "Ajustes", icono: "detalles" },

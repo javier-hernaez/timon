@@ -2,8 +2,10 @@
 import { html, useEffect, useState } from "../preact.js";
 import { api, aplicarTema, avisar, cambiar, comprobarTodo, desconectar, estado, guardarPreferenciaLocal, useEstado } from "../almacen.js";
 import { BotonAccion, Cabecera, Opciones, Situacion, Tiempo, useAccion } from "../componentes/comun.js";
+import { Llaves } from "../componentes/llaves.js";
 import { SECCIONES } from "../componentes/secciones.js";
 import { duracion, navegador } from "../formato.js";
+import { alSitio } from "../rutas.js";
 
 function Navegador() {
   const { preferencias } = useEstado();
@@ -25,16 +27,15 @@ function Navegador() {
   </section>`;
 }
 
-function Sesiones() {
-  const [sesiones, setSesiones] = useState(null);
+const COMO = { llave: ", con una llave de acceso", codigo: ", con un código de recuperación", clave: "" };
+
+function Sesiones({ sesiones, recargar }) {
   const [ocupado, lanzar] = useAccion();
-  const cargar = () => api("/api/sesiones").then((d) => setSesiones(d.sesiones));
-  useEffect(() => { cargar().catch(() => setSesiones([])); }, []);
   return html`<section id="sesiones"><h2>Sesiones abiertas</h2>
-    <ul class="lista">${(sesiones || []).map((s) => html`<li key=${s.creada + s.agente + s.ip} class="fila"><div class="fila__texto">
+    <ul class="lista">${sesiones.map((s) => html`<li key=${s.creada + s.agente + s.ip} class="fila"><div class="fila__texto">
       <p>${navegador(s.agente)}${s.actual ? html` <span class="nota">(esta)</span>` : ""}</p>
-      <p class="nota">Desde ${s.ip}, usada <${Tiempo} ts=${s.usada} /></p></div></li>`)}</ul>
-    ${sesiones?.length > 1 && html`<p><${BotonAccion} ocupado=${ocupado} onClick=${() => lanzar("cerrar", async () => { await api("/api/sesiones/cerrar-otras", { metodo: "POST" }); await cargar(); }, { exito: "Solo queda abierta esta sesión." })}>Cerrar las demás<//></p>`}
+      <p class="nota">Desde ${s.ip}${COMO[s.metodo]}, usada <${Tiempo} ts=${s.usada} /></p></div></li>`)}</ul>
+    ${sesiones.length > 1 && html`<p><${BotonAccion} ocupado=${ocupado} onClick=${() => lanzar("cerrar", async () => { await api("/api/sesiones/cerrar-otras", { metodo: "POST" }); await recargar(); }, { exito: "Solo queda abierta esta sesión." })}>Cerrar las demás<//></p>`}
   </section>`;
 }
 
@@ -99,9 +100,22 @@ async function salir() {
   cambiar({ datos: null, metricas: null, historial: null, encargos: null, claude: null, sesion: { ...estado.sesion, autenticado: false } });
 }
 
+async function leerAcceso() {
+  const [{ llaves, codigos }, { sesiones }] = await Promise.all([api("/api/llaves"), api("/api/sesiones")]);
+  cambiar({ sesion: { ...estado.sesion, pide_llave: !estado.sesion.local && llaves.some((l) => l.aqui) } });
+  return { llaves, codigos, sesiones };
+}
+
 export function Ajustes() {
+  // Lo que va debajo de las llaves y las sesiones espera a que lleguen: así nada cambia de sitio mientras se lee.
+  const [acceso, setAcceso] = useState(null);
+  const recargar = async () => setAcceso(await leerAcceso());
+  useEffect(() => {
+    recargar().catch(() => setAcceso({ llaves: [], codigos: 0, sesiones: [] })).then(() => location.hash && alSitio(location.hash));
+  }, []);
   return html`<div class="pagina pagina--estrecha">
     <${Cabecera} titulo="Ajustes" acciones=${html`<${BotonAccion} icono="salir" onClick=${salir}>Salir<//>`} />
-    <${Navegador} /><${Sesiones} /><${Contrasena} /><${Teclado} /><${Datos} />
+    <${Navegador} />
+    ${acceso && html`<${Llaves} ...${{ ...acceso, recargar }} /><${Sesiones} ...${{ ...acceso, recargar }} /><${Contrasena} /><${Teclado} /><${Datos} />`}
   </div>`;
 }
