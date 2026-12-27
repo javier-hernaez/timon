@@ -77,7 +77,7 @@ function Copias() {
     ${!ultima ? html`<p class="nota">No encuentro el estado de las copias. Timón lo lee de <code>estado.json</code>, en la carpeta que ponga <code>copias</code> en su configuración.</p>`
       : html`<dl class="datos"><dt>Última</dt><dd>${ultima.resultado === "ok" ? fecha(ultima.ts) : html`<${Situacion} nivel="critico">Falló ${fecha(ultima.ts)}<//>`}</dd>
         ${Object.entries(ultima.detalles).map(([k, v]) => html`<dt key=${k}>${k}</dt><dd>${v}</dd>`)}
-        ${prueba && html`<dt>Prueba de restaurarla</dt><dd>${prueba.resultado === "ok" ? `bien, ${hace(prueba.ts)}` : html`<${Situacion} nivel="critico">Falló ${fecha(prueba.ts)}<//>`}</dd>`}</dl>`}
+        ${prueba && html`<dt>Simulacro de restaurarla</dt><dd>${prueba.resultado === "ok" ? `Bien, ${hace(prueba.ts)}` : html`<${Situacion} nivel="critico">Falló ${fecha(prueba.ts)}<//>`}${prueba.dura && html`. <${Enlace} a="/seguridad#simulacros">Ver cómo fue<//>`}</dd>`}</dl>`}
   </section>`;
 }
 

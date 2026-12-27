@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from .textos import lista_y, n
+from .textos import cuantos_bien, lista_y, n
 from .util import duracion
 
 Evento = dict[str, Any]
@@ -289,7 +289,7 @@ def _copias(datos: dict[str, Any]) -> dict[str, Any]:
     ultima = datos.get("ultima") or {}
     prueba = datos.get("prueba") or {}
     return {"ts": ultima.get("ts"), "resultado": ultima.get("resultado"), "detalles": ultima.get("detalles"),
-            "prueba": prueba.get("ts"), "prueba_resultado": prueba.get("resultado")}
+            "prueba": prueba.get("ts"), "prueba_resultado": prueba.get("resultado"), "ejercicios": prueba.get("ejercicios") or []}
 
 
 def _comparar_copias(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutores) -> list[Evento]:
@@ -300,12 +300,18 @@ def _comparar_copias(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutore
             extra = lista_y([v for k, v in detalles.items() if k in ("Nuevo esta vez", "Duración") and isinstance(v, str)])
             eventos.append({"nivel": "ok", "tipo": "copia", "app": "copias",
                             "texto": "Copia de seguridad hecha" + (f": {extra}" if extra else ""), "detalle": detalles})
+        elif ahora["resultado"] == "aviso":
+            eventos.append({"nivel": "aviso", "tipo": "copia", "app": "copias", "texto": f"Copia de seguridad hecha, con avisos: {detalles.get('Avisos', 'mira su registro')}"})
+        elif detalles.get("En este equipo"):
+            eventos.append({"nivel": "critico", "tipo": "copia", "app": "copias", "texto": "La copia de seguridad se ha quedado en este equipo: no ha llegado a la nube"})
         else:
             eventos.append({"nivel": "critico", "tipo": "copia", "app": "copias", "texto": "La copia de seguridad falló"})
     if ahora["prueba"] and ahora["prueba"] != antes.get("prueba"):
         ok = ahora["prueba_resultado"] == "ok"
         eventos.append({"nivel": "ok" if ok else "critico", "tipo": "copia", "app": "copias",
-                        "texto": "Prueba de restauración superada" if ok else "La prueba de restauración falló"})
+                        "texto": f"Simulacro de restauración: {cuantos_bien(ahora['ejercicios'])}" if ahora["ejercicios"]
+                        else "Prueba de restauración superada" if ok else "La prueba de restauración falló"})
+    ahora["ejercicios"] = []  # solo hacen falta para contarlo
     return eventos
 
 
@@ -366,17 +372,18 @@ def _comparar_compose(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutor
 
 def _puerta(datos: dict[str, Any]) -> dict[str, Any]:
     """Lo que ha hecho la puerta por su cuenta. Lo que se le manda desde Timón ya se apunta al mandarlo, con quién ha sido."""
-    sucesos = [s for s in datos["sucesos"] if s["gravedad"] != "apunte" and s["quien"] != "timon"]
+    # Los apuntes no son noticia, menos el de cómo ha ido un simulacro.
+    sucesos = [s for s in datos["sucesos"] if (s["gravedad"] != "apunte" or s["clase"] == "maniobras") and s["quien"] != "timon"]
     dominios = {w["id"]: w["dominio"] for w in datos["webs"]}
     return {"ultimo": max((s["id"] for s in datos["sucesos"]), default=0), "sucesos": [
-        {"id": s["id"], "ts": s["momento"], "grave": s["gravedad"] == "grave", "dominio": dominios.get(s["web"]), "texto": s["texto"]}
-        for s in reversed(sucesos)]}
+        {"id": s["id"], "ts": s["momento"], "nivel": {"grave": "critico", "apunte": "ok"}.get(s["gravedad"], "aviso"), "dominio": dominios.get(s["web"]),
+         "texto": s["texto"]} for s in reversed(sucesos)]}
 
 
 def _comparar_puerta(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutores) -> list[Evento]:
     nuevos = [s for s in ahora["sucesos"] if s["id"] > antes["ultimo"]]
     ahora["sucesos"] = []  # basta recordar por dónde se va
-    return [{"nivel": "critico" if s["grave"] else "aviso", "tipo": "seguridad", "app": r["dominio"](s["dominio"]), "texto": s["texto"], "ts": s["ts"]}
+    return [{"nivel": s["nivel"], "tipo": "seguridad", "app": r["dominio"](s["dominio"]), "texto": s["texto"], "ts": s["ts"]}
             for s in nuevos]
 
 

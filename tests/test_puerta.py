@@ -183,8 +183,10 @@ class EnLaBitacora(unittest.TestCase):
         puerta._suceso("apunte", "equipo", "", "Equipo nuevo")
         puerta._suceso("grave", "intruso", "tienda", "Han entrado a la tienda desde fuera")
         puerta._suceso("aviso", "corte", "", "Cerrada en la terminal", quien="terminal")
+        puerta._suceso("apunte", "maniobras", "", "Simulacro de ataque: 17 de 17 bien")
         antes, eventos = lee(antes)
-        self.assertEqual(eventos, [("critico", "tienda", "Han entrado a la tienda desde fuera"), ("aviso", None, "Cerrada en la terminal")])
+        self.assertEqual(eventos, [("critico", "tienda", "Han entrado a la tienda desde fuera"), ("aviso", None, "Cerrada en la terminal"),
+                                   ("ok", None, "Simulacro de ataque: 17 de 17 bien")])
         self.assertEqual(lee(antes)[1], [])
 
 
@@ -235,7 +237,9 @@ class Api(test_web.Web):
         cookie, _ = self.abrir()
         sin_ella = {k: v for k, v in self.timon.planificador.fuentes.items() if k != "puerta"}
         with mock.patch.dict(self.timon.planificador.fuentes, sin_ella, clear=True):
-            self.assertEqual(self.ver(cookie), {"activa": False})
+            sin_nada = self.ver(cookie)
+            self.assertEqual(set(sin_nada), {"activa", "simulacros"})
+            self.assertFalse(sin_nada["activa"])
             estado, datos = self.manda(cookie, "emergencia")
             self.assertEqual(estado, 409)
             self.assertIn("falta «rompeolas»", datos["error"])
@@ -292,6 +296,20 @@ class Api(test_web.Web):
         with mock.patch.object(self.timon.equipo, "mandar_puerta", side_effect=ErrorEquipo("No se ha podido: esa dirección es de casa")):
             estado, datos = self.manda(cookie, "vetar", direccion="192.168.1.2")
         self.assertEqual((estado, datos["error"]), (502, "No se ha podido: esa dirección es de casa"))
+
+    def test_los_dos_simulacros_se_cuentan_igual(self) -> None:
+        cookie, _ = self.abrir()
+        hechos = self.ver(cookie)["simulacros"]
+        self.assertEqual([(cual, set(s), s["en_marcha"], all(e["bien"] for e in s["ejercicios"])) for cual, s in hechos.items()],
+                         [(cual, {"momento", "dura", "ejercicios", "en_marcha"}, None, True) for cual in ("ataque", "copia")])
+        # Al lanzarlo desde la web se va viendo por dónde va.
+        self.assertEqual(self.fuera("POST", "/api/unidades/rompeolas-simulacro.service/arrancar", {}, cookie)[0], 200)
+        self.timon.releer_puerta()
+        self.assertEqual(self.ver(cookie)["simulacros"]["ataque"]["en_marcha"], {"hechos": 0, "total": 8, "ahora": ""})
+        # Lo que se probó uno a uno solo va en esta página, no en el estado que reciben todas.
+        copias = self.fuera("GET", "/api/estado", cookie=cookie)[2]["copias"]
+        self.assertNotIn("ejercicios", copias["prueba"])
+        self.assertEqual(copias["prueba"]["dura"], 174)
 
     # ------------------------------------------------------- equipos conocidos
     def test_cada_equipo_se_presenta_una_vez(self) -> None:

@@ -564,6 +564,14 @@ section + section, .grupo + .grupo { margin-top: 44px; }
 #prevencion .grafica { height: 290px; margin-top: 4px; }
 #extincion .lista, #equipos .lista { margin-top: 8px; }
 #extincion > p + p, #extincion .lista + p, #vigilancia .datos + p { margin-top: 12px; }
+.simulacros { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 28px 64px; align-items: start; margin-top: 14px; }
+.simulacro .fila { padding-bottom: 6px; border-bottom: 0; }
+.simulacro h3 + p { margin-top: 3px; }
+.simulacro .plegable { margin-top: 6px; }
+.ejercicios { margin: 0; padding: 0; list-style: none; }
+.ejercicios > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: baseline; padding: 11px 0; border-bottom: 1px solid var(--linea); }
+.ejercicios > li:last-child { border-bottom: 0; }
+.ejercicios > li > p + span + p { grid-column: 1 / -1; overflow-wrap: anywhere; }
 #vigilancia .ver-mas { min-height: 0; margin-left: 8px; }
 .dos + .dos { margin-top: 52px; }
 .bloquear { display: flex; flex-wrap: wrap; gap: 8px; }

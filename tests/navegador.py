@@ -20,12 +20,13 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 from urllib.parse import parse_qs
 
 from playwright.sync_api import Page, expect, sync_playwright
 
 from tests.test_acceso import abrir_pase
-from timon import demo
+from timon import demo, demo_puerta
 
 CLAVE = "clave-de-prueba"
 CLAVE_CLAUDE = "otra-clave-larga-solo-para-claude"
@@ -588,6 +589,33 @@ class Navegador:
         pasos.get_by_role("button", name="Abrir todo").click()
         expect(pasos).to_have_count(0)
         expect(pagina.locator(".cabecera").get_by_role("button", name="Emergencia")).to_be_visible()
+
+    def test_repetir_un_simulacro(self) -> None:
+        pagina = self.ir("/seguridad#simulacros")
+        simulacro = pagina.locator(".simulacro", has_text="Un ataque")
+        expect(simulacro).to_contain_text("8 de 8 bien, hace 4\u00a0días")
+        simulacro.get_by_text("Ver 8 ejercicios").click()
+        expect(simulacro.locator(".ejercicios li")).to_have_count(8)
+        simulacro.get_by_role("button", name="Repetir").click()
+        self.abierto(".dialogo").get_by_role("button", name="Empezar").click()
+        expect(simulacro.get_by_role("status")).to_be_visible()
+        expect(simulacro.get_by_role("button", name="En marcha")).to_be_disabled()
+        expect(simulacro.get_by_role("status")).to_contain_text("de 8.", timeout=15000)
+        with mock.patch.object(demo_puerta, "por_donde_va", return_value=8):  # como si ya hubiera pasado el rato que tarda
+            TIMON.releer_puerta()
+            expect(simulacro).to_contain_text("8 de 8 bien, hace un momento", timeout=15000)
+        expect(simulacro.get_by_role("button", name="Repetir")).to_be_enabled()
+
+    def test_un_simulacro_que_falla_dice_en_que(self) -> None:
+        lista = demo_puerta.ejercicios(demo_puerta._EJERCICIOS)
+        lista[3] |= {"bien": False, "texto": "el minero ha seguido funcionando 60 s"}
+        with mock.patch.object(demo._PUERTA, "_maniobras", return_value={**demo._PUERTA.estado()["maniobras"], "ejercicios": lista}):
+            TIMON.releer_puerta()
+            simulacro = self.ir("/seguridad").locator(".simulacro", has_text="Un ataque")
+            expect(simulacro).to_contain_text("7 de 8 bien")
+            # Lo que ha fallado está a la vista; lo demás, plegado.
+            expect(simulacro.locator(".ejercicios li").locator("visible=true")).to_have_count(1)
+            expect(simulacro.locator(".ejercicios li").first).to_contain_text("El minero ha seguido funcionando 60 s.")
 
     def test_lo_que_ya_se_ha_visto_deja_de_avisar(self) -> None:
         demo._PUERTA._suceso("grave", "intruso", "fotos", "Han entrado desde fuera")

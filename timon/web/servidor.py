@@ -805,11 +805,12 @@ class Api:
     # ------------------------------------------------- la puerta de las webs
     def seguridad(self, peticion: Peticion) -> Respuesta:
         """A quién ha parado y cómo está cada web. Va aparte de /api/estado porque cambia a cada momento."""
+        self.timon.planificador.forzar("puerta", "copias")  # mientras alguien mire la página, que lo próximo que pida esté recién leído
         if not self.timon.con_puerta:
-            return Respuesta({"activa": False})
+            return Respuesta({"activa": False, "simulacros": self.timon.simulacros()})
         fuente = self.timon.estado.instantanea().get("puerta") or {}
         return Respuesta({**(fuente.get("datos") or {}), "activa": True, "error": fuente.get("error"),
-                          "este": self.sesiones.equipo(peticion.galleta(COOKIE))})
+                          "este": self.sesiones.equipo(peticion.galleta(COOKIE)), "simulacros": self.timon.simulacros()})
 
     def mandar_puerta(self, peticion: Peticion) -> Respuesta:
         if not self.timon.con_puerta:

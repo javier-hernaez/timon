@@ -18,7 +18,7 @@ from typing import Any
 
 from . import rutas
 from .almacen import Almacen
-from .demo_puerta import PuertaDemo
+from .demo_puerta import PuertaDemo, ejercicios, por_donde_va
 from .equipo import Equipo
 from .fuentes import Fuente
 from .seguridad import escribir_privado
@@ -132,6 +132,8 @@ class EquipoDemo(Equipo):
 
     def accion_unidad(self, nombre: str, accion: str) -> None:
         _TOCADO[nombre] = {"desde": time.time(), "fin_ejecucion": time.time()}
+        if nombre == "rompeolas-simulacro.service":
+            _PUERTA.simulacro = time.time()
 
     def cambios(self, repo: Path, fichero: dict[str, Any], preparado: bool) -> dict[str, Any]:
         return {"tipo": "texto" if fichero["tipo"] == "nuevo" else "diff", "diff": _CAMBIOS.get(fichero["ruta"], "")}
@@ -381,8 +383,36 @@ def _systemd() -> dict[str, Any]:
                fin_ejecucion=AHORA - 15 * HORA, memoria=None),
         unidad("copias.timer", "Copia nocturna a las 04:15", sub="waiting", siguiente=AHORA + 8 * HORA, ultima=AHORA - 15 * HORA,
                activa="copias.service", ultimo_resultado="success", memoria=None),
+        unidad("copias-prueba.service", "Simulacro de restauración", activo="inactive", sub="dead", tipo="oneshot", programada="copias-prueba.timer",
+               fin_ejecucion=AHORA - 9 * DIA, memoria=None),
+        unidad("copias-prueba.timer", "Simulacro de restauración de cada mes", sub="waiting", siguiente=AHORA + 21 * DIA, ultima=AHORA - 9 * DIA,
+               activa="copias-prueba.service", ultimo_resultado="success", memoria=None),
+        unidad("rompeolas-simulacro.service", "Simulacro de ataque", activo="inactive", sub="dead", tipo="oneshot", programada="rompeolas-simulacro.timer",
+               fin_ejecucion=AHORA - 4 * DIA, memoria=None),
+        unidad("rompeolas-simulacro.timer", "Simulacro de ataque de cada semana", sub="waiting", siguiente=AHORA + 3 * DIA, ultima=AHORA - 4 * DIA,
+               activa="rompeolas-simulacro.service", ultimo_resultado="success", memoria=None),
         unidad("docker.service", "Docker", usuario=False, memoria=410 * 1024**2),
     ]), "del_escritorio": []}
+
+
+_RESTAURACION = (  # el simulacro de restaurar la copia: qué se prueba, cómo acaba y cuánto tarda
+    ("Entrar en la copia de la nube", "la última es de hoy a las 04:15", 3.1),
+    ("Recuperar un fichero borrado", "~/proyectos/tienda/README.md ha vuelto igual que estaba", 1.4),
+    ("Bajar la copia entera", "1,4 GB en 8210 ficheros, todos iguales que cuando se subieron", 96.0),
+    ("Arrancar Tienda", "contesta a los 3 s con 18 tablas y 41.207 filas", 24.0),
+    ("Arrancar Fotos", "contesta a los 2 s con 12 tablas y 9.310 filas", 19.0),
+    ("Un corte de luz", "parando todo de golpe, las 2 vuelven solas y sin perder nada", 31.0),
+)
+
+
+def _copias() -> dict[str, Any]:
+    lanzado = (_TOCADO.get("copias-prueba.service") or {}).get("desde")
+    hechos = por_donde_va(lanzado, len(_RESTAURACION)) if lanzado else len(_RESTAURACION)
+    acabado = hechos == len(_RESTAURACION)
+    return {
+        "ultima": {"resultado": "ok", "ts": AHORA - 15 * HORA, "detalles": {"Copiado": "1,4 GB en 8210 ficheros", "Nuevo esta vez": "61 MB", "Duración": "4 min"}},
+        "prueba": {"resultado": "ok", "ts": lanzado if lanzado and acabado else AHORA - 9 * DIA, "dura": 174, "detalles": {}, "ejercicios": ejercicios(_RESTAURACION)},
+        "en_marcha": None if acabado else {"hechos": hechos, "total": len(_RESTAURACION), "ahora": _RESTAURACION[hechos][0]}}
 
 
 def _cpu(ts: float) -> float:
@@ -464,9 +494,7 @@ def fuentes_demo(almacen: Almacen) -> list[Fuente]:
         _Fija("git", 45, _git),
         _Fija("github", 600, _github),
         _Fija("sistema", 10, _sistema),
-        _Fija("copias", 60, {"ultima": {"resultado": "ok", "ts": AHORA - 15 * HORA,
-                                        "detalles": {"Copiado": "1,4 GB en 8210 ficheros", "Nuevo esta vez": "61 MB", "Duración": "4 min"}},
-                             "prueba": {"resultado": "ok", "ts": AHORA - 9 * DIA, "detalles": {}}}),
+        _Fija("copias", 15, _copias),
         _Fija("publicos", 300, {"sondeos": {
             "tienda": {"url": "https://tienda.ejemplo.com/salud", "ts": AHORA - 60,
                        "ipv4": {"estado": "bloqueado", "ip": "203.0.113.10", "detalle": "el operador está interceptando la conexión"},

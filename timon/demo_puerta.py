@@ -20,6 +20,25 @@ _VETOS = (  # dirección, país, web, motivo, hace cuánto, cuánto dura y lo qu
     ("198.51.100.61", "BR", "tienda", "fallaba una y otra vez al entrar", 14.2 * HORA, 7 * DIA, 655),
     ("192.0.2.140", "ES", "recetas", "hacía demasiadas peticiones", 20 * HORA, DIA, 12),
 )
+_EJERCICIOS = (  # del simulacro de ataque: qué se hace, cómo acaba y cuánto tarda
+    ("Busca ficheros con claves", "bloqueado a la primera en todas las webs", 0.4),
+    ("Cambia de dirección", "bloqueada toda la red desde la que llama", 1.1),
+    ("Prueba contraseñas", "bloqueado al octavo fallo, y quien ya estaba dentro sigue dentro", 6.2),
+    ("Mete un minero en una app", "congelada en 3 s, con las pruebas guardadas", 4.8),
+    ("Abre un fichero de claves falsas", "avisado en 2 s", 2.4),
+    ("Prueba contraseñas desde muchos sitios", "modo ataque puesto en 9 s, sin tocar nada", 11.0),
+    ("Manda una avalancha de peticiones", "paradas 4.210 de 4.500, y tus equipos han seguido entrando", 14.5),
+    ("Obliga a cerrar todo", "todo cerrado en 8 s y abierto otra vez después", 21.0),
+)
+
+
+def por_donde_va(lanzado: float, cuantos: int) -> int:
+    """Los ejercicios que lleva hechos un simulacro lanzado en la demo: uno cada segundo y medio."""
+    return max(0, min(cuantos, int((time.time() - lanzado) / 1.5)))
+
+
+def ejercicios(cuales: tuple[tuple[str, str, float], ...]) -> list[dict[str, Any]]:
+    return [{"nombre": nombre, "bien": True, "texto": texto, "segundos": segundos} for nombre, texto, segundos in cuales]
 
 
 class PuertaDemo:
@@ -31,6 +50,7 @@ class PuertaDemo:
         self.cortadas: set[str] = set()
         self.congeladas: set[str] = set()
         self.emergencia: dict[str, Any] | None = None
+        self.simulacro = ahora - 4 * DIA - 5 * HORA  # cuándo se lanzó el último
         self.equipos = [{"id": "Zk3uV9aQ", "nombre": "Chrome en Android", "desde": ahora - 20 * DIA, "visto": ahora - 2 * HORA},
                         {"id": "p0Wm_7dL", "nombre": "Safari en un iPhone", "desde": ahora - 9 * DIA, "visto": ahora - 31 * HORA}]
         self.sucesos: list[dict[str, Any]] = []
@@ -71,8 +91,13 @@ class PuertaDemo:
                       "tras_la_puerta": web not in SIN_PUERTA, "expulsa": web not in SIN_SESIONES, "cortada": web in self.cortadas, "congelada": web in self.congeladas,
                       "ataque": self.ataques.get(web), "dia": dia[web]} for web, nombre in WEBS.items()],
             "horas": horas, "vetos_total": len(self.vetos), "vetos": list(self.vetos), "sucesos": list(self.sucesos), "equipos": list(self.equipos),
-            "simulacro": {"momento": ahora - 5 * HORA, "falla": ""},
+            "simulacro": {"momento": ahora - 5 * HORA, "falla": ""}, "maniobras": self._maniobras(),
         }
+
+    def _maniobras(self) -> dict[str, Any]:
+        hechos = _EJERCICIOS[:por_donde_va(self.simulacro, len(_EJERCICIOS))]
+        return {"momento": self.simulacro, "en_marcha": len(hechos) < len(_EJERCICIOS), "total": len(_EJERCICIOS), "ejercicios": ejercicios(hechos),
+                "dura": round(sum(segundos for *_, segundos in hechos))}
 
     def orden(self, orden: str, args: list[str]) -> str:
         ahora = time.time()

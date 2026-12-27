@@ -15,6 +15,9 @@ from . import Fuente
 
 
 # ---------------------------------------------------------------------- copias
+ATASCADO = 45 * 60  # un simulacro que no avanza en este tiempo es que se cortó a medias
+
+
 def _leer_estado(ruta: Path) -> dict[str, Any] | None:
     try:
         datos = json.loads(ruta.read_text(encoding="utf-8"))
@@ -31,15 +34,38 @@ def _leer_estado(ruta: Path) -> dict[str, Any] | None:
             ts = None
     if ts is None:
         ts = ruta.stat().st_mtime
-    detalles = {k: v for k, v in datos.items() if k not in ("resultado", "Fecha", "fecha") and isinstance(v, (str, int, float))}
+    detalles = {k: v for k, v in datos.items() if k not in ("resultado", "Fecha", "fecha", "dura") and isinstance(v, (str, int, float))}
     return {"resultado": datos.get("resultado"), "ts": ts, "detalles": detalles}
 
 
+def _leer_simulacro(ruta: Path) -> dict[str, Any] | None:
+    """El último, con lo que se probó una a una si el programa que lo hace lo cuenta."""
+    prueba = _leer_estado(ruta)
+    if prueba:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        prueba["dura"] = datos.get("dura") if isinstance(datos.get("dura"), (int, float)) else None
+        prueba["ejercicios"] = [
+            {"nombre": str(e.get("nombre") or ""), "bien": e.get("bien") is True, "texto": str(e.get("texto") or ""), "segundos": e.get("segundos")}
+            for e in datos.get("ejercicios") or [] if isinstance(e, dict)]
+    return prueba
+
+
+def _leer_marcha(ruta: Path) -> dict[str, Any] | None:
+    """Por dónde va el simulacro, si hay uno en marcha."""
+    try:
+        if time.time() - ruta.stat().st_mtime > ATASCADO:
+            return None
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return {"hechos": int(datos["hechos"]), "total": int(datos["total"]), "ahora": str(datos.get("ahora") or "")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class FuenteCopias(Fuente):
-    """Lee estado.json (última copia) y ultima-prueba.json (última restauración de prueba)."""
+    """Lee estado.json (última copia), ultima-prueba.json (último simulacro de restauración) y simulacro-en-marcha.json."""
 
     nombre = "copias"
-    intervalo = 60.0
+    intervalo = 15.0
 
     def __init__(self, carpeta: Path) -> None:
         self.carpeta = carpeta
@@ -47,7 +73,8 @@ class FuenteCopias(Fuente):
     def recoger(self) -> dict[str, Any]:
         return {
             "ultima": _leer_estado(self.carpeta / "estado.json"),
-            "prueba": _leer_estado(self.carpeta / "ultima-prueba.json"),
+            "prueba": _leer_simulacro(self.carpeta / "ultima-prueba.json"),
+            "en_marcha": _leer_marcha(self.carpeta / "simulacro-en-marcha.json"),
         }
 
 

@@ -189,6 +189,12 @@ class Planificador:
             log.exception("al procesar %s", nombre)
 
 
+def _copias_en_corto(copias: dict[str, Any]) -> dict[str, Any] | None:
+    """Sin lo que se probó en el simulacro uno a uno, que es largo y solo lo quiere la página de seguridad."""
+    prueba = copias.get("prueba")
+    return {**copias, "prueba": prueba and {k: v for k, v in prueba.items() if k != "ejercicios"}} if copias else None
+
+
 class Timon:
     """Junta configuración, base de datos, fuentes y estado. La web habla con esto."""
 
@@ -432,7 +438,7 @@ class Timon:
             "barras_app": centinela.get("barras_app", {}),
             "disponibilidad": centinela.get("disponibilidad_7d", {}),
             "publicos": datos("publicos").get("sondeos", {}),
-            "copias": datos("copias") or None,
+            "copias": _copias_en_corto(datos("copias")),
             "encendidos": sistema.get("encendidos", []),
             "red": {k: v for k, v in (sistema.get("red") or {}).items() if k not in ("rx", "tx", "bajada", "subida")},
             "imagenes": datos("imagenes").get("imagenes", []),
@@ -538,6 +544,19 @@ class Timon:
     def puerta(self) -> dict[str, Any]:
         """Lo último que se sabe de la puerta de las webs; vacío si no hay o aún no se ha leído."""
         return (self.estado.instantanea().get("puerta") or {}).get("datos") or {}
+
+    def simulacros(self) -> dict[str, Any]:
+        """Los dos, contados igual: el de un ataque, que lo hace la puerta, y el de restaurar la copia. None si aún no se ha hecho ninguno."""
+        ataque = self.puerta().get("maniobras")
+        copias = (self.estado.instantanea().get("copias") or {}).get("datos") or {}
+        prueba, en_marcha = copias.get("prueba") or {}, copias.get("en_marcha")
+        return {
+            "ataque": ataque and {
+                "momento": ataque["momento"], "dura": ataque["dura"], "ejercicios": ataque["ejercicios"],
+                "en_marcha": {"hechos": len(ataque["ejercicios"]), "total": ataque["total"], "ahora": ""} if ataque["en_marcha"] else None},
+            "copia": {"momento": prueba.get("ts"), "dura": prueba.get("dura"), "ejercicios": prueba.get("ejercicios") or [],
+                      "en_marcha": en_marcha} if prueba.get("ejercicios") or en_marcha else None,
+        }
 
     def releer_puerta(self) -> None:
         """Ahora, sin esperar a su turno. Y otra vez después, por si había una lectura a medias con lo de antes."""

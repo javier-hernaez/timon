@@ -20,6 +20,7 @@ export const RINCONES = [
   { a: "/servidor#espacio", texto: "Espacio de Docker", de: "Servidor", icono: "contenedor" },
   { a: "/seguridad#vetadas", texto: "Direcciones bloqueadas", de: "Seguridad", icono: "escudo" },
   { a: "/seguridad#extincion", texto: "Cortar un ataque", de: "Seguridad", icono: "escudo" },
+  { a: "/seguridad#simulacros", texto: "Simulacros", de: "Seguridad", icono: "escudo" },
   { a: "/seguridad#equipos", texto: "Tus equipos", de: "Seguridad", icono: "escudo" },
   { a: "/ajustes#llaves", texto: "Llaves de acceso", de: "Ajustes", icono: "llave" },
   { a: "/ajustes#sesiones", texto: "Sesiones abiertas", de: "Ajustes", icono: "candado" },

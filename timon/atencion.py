@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .config import Config
-from .textos import fecha_corta, hace, lista_y, n
+from .textos import fecha_corta, hace, lista_y, mayuscula, n
 from .util import FIJO, duracion
 
 NIVELES = {"critico": 0, "aviso": 1, "info": 2}
@@ -83,7 +83,7 @@ _SUCESOS = {
     "contenedor": "Un contenedor tiene permisos de más", "programas": "Han cambiado programas dentro de {}",
     "minero": "Corría algo que no debería en el servidor", "cebo": "Alguien ha buscado claves en el servidor",
     "ssh": "Han entrado por SSH desde fuera de casa", "sudo": "Alguien ha fallado la contraseña de administrador",
-    "simulacro": "El simulacro de ataque ha fallado",
+    "simulacro": "La puerta no ha parado el ataque de prueba de cada día", "maniobras": "El simulacro de ataque ha fallado",
 }
 # Lo que ya se entiende con su propio texto lo lleva de título; debajo va qué hacer.
 _QUE_HACER = {"puerto": "Si no has sido tú, en Servidor se ve qué programa es"}
@@ -145,7 +145,7 @@ def _puerta(ctx: Contexto) -> list[dict[str, Any]]:
 def _modo_ataque(nombre: str, ident: str, ataque: dict[str, Any], app: str | None) -> dict[str, Any]:
     return _aviso(f"puerta:ataque:{ident}", "aviso", "seguridad", f"Modo ataque en {nombre}", app=app, desde=ataque["desde"],
                   huella=str(ataque["desde"]), acciones=[_ver_seguridad()], detalle=_frases([
-                      ataque["motivo"][:1].upper() + ataque["motivo"][1:],
+                      mayuscula(ataque["motivo"]),
                       "Hasta que pase solo entran los equipos conocidos y quien ya tenía la sesión abierta"]))
 
 
@@ -537,8 +537,13 @@ def _copias(ctx: Contexto) -> list[dict[str, Any]]:
     if not ultima:
         avisos.append(_aviso("copias:ninguna", "aviso", "copias", "No hay ninguna copia registrada"))
     elif ultima["resultado"] != "ok":
-        avisos.append(_aviso("copias:fallo", "critico", "copias", "La última copia de seguridad falló",
-                             detalle=f"Fue {fecha_corta(ultima['ts'], ctx.ahora)}.", desde=ultima["ts"],
+        # Con lo que haya querido contar el programa que las hace: por qué no ha salido y si al menos hay una en el equipo.
+        cuenta = ultima.get("detalles") or {}
+        con_avisos, aqui = ultima["resultado"] == "aviso", cuenta.get("En este equipo")
+        avisos.append(_aviso("copias:fallo", "aviso" if con_avisos else "critico", "copias",
+                             "La última copia de seguridad tiene avisos" if con_avisos else "La copia de seguridad no llega a la nube" if aqui else "La última copia de seguridad falló",
+                             detalle=_frases([mayuscula(str(cuenta.get("Avisos" if con_avisos else "Motivo") or "")), "En este equipo sí está hecha" if aqui and not con_avisos else None,
+                                              f"Fue {fecha_corta(ultima['ts'], ctx.ahora)}"]), desde=ultima["ts"],
                              huella=str(ultima["ts"]), acciones=[{"tipo": "registros", "unidad": "copias.service", "usuario": True}]))
     elif ctx.ahora - ultima["ts"] > 36 * 3600:
         avisos.append(_aviso("copias:vieja", "critico", "copias", f"La última copia es de {hace(ultima['ts'], ctx.ahora)}",
@@ -546,8 +551,11 @@ def _copias(ctx: Contexto) -> list[dict[str, Any]]:
                              desde=ultima["ts"], huella=str(ultima["ts"]),
                              acciones=[{"tipo": "registros", "unidad": "copias.service", "usuario": True}]))
     if prueba and prueba["resultado"] != "ok":
-        avisos.append(_aviso("copias:prueba", "critico", "copias", "La prueba de restauración falló",
-                             desde=prueba["ts"], huella=str(prueba["ts"])))
+        ejercicios = prueba.get("ejercicios") or []
+        mal = [f"{e['nombre']}: {e['texto']}" for e in ejercicios if not e["bien"]]
+        avisos.append(_aviso("copias:prueba", "critico", "copias", "El simulacro de restauración ha fallado",
+                             detalle=_frases([*mal[:2], f"Y {n(len(mal) - 2, 'fallo más', 'fallos más')}" if len(mal) > 2 else None]),
+                             desde=prueba["ts"], huella=str(prueba["ts"]), acciones=[_ver_seguridad("#simulacros")] if ejercicios else []))
     elif prueba and ctx.ahora - prueba["ts"] > 40 * 86400:
         avisos.append(_aviso("copias:prueba", "aviso", "copias",
                              f"Hace {duracion(ctx.ahora - prueba['ts'])} que no se prueba a restaurar",

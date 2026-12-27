@@ -1,4 +1,4 @@
-// Seguridad: la puerta por la que pasan las webs. A quién ha parado, con qué se corta un ataque y quién vigila.
+// Seguridad: la puerta por la que pasan las webs. A quién ha parado, con qué se corta un ataque, cómo han ido los simulacros y quién vigila.
 import { html, useEffect, useMemo, useState } from "../preact.js";
 import { anotarTocado, api, avisar, cargarEstado, useEstado, usePeriodico } from "../almacen.js";
 import { conConfirmacion } from "../llaves.js";
@@ -7,7 +7,7 @@ import { accionUnidad } from "../componentes/acciones.js";
 import { ListaEventos } from "../componentes/bitacora.js";
 import { BotonAccion, BotonMenu, Cabecera, IconoApp, Situacion, Tiempo, Vacio, confirmar, useAccion } from "../componentes/comun.js";
 import { BarrasHoras, DIA } from "../componentes/graficas.js";
-import { fecha, hora, host, listaY, pais, plural } from "../formato.js";
+import { duracion, fecha, hora, host, listaY, pais, plural } from "../formato.js";
 
 const HORA = 3600;
 const numero = (n) => n.toLocaleString("es-ES");
@@ -58,7 +58,7 @@ function usePuerta() {
       }
     });
   };
-  return { datos, mandar, ocupada: (orden, sobre = "") => ocupado === `${orden} ${sobre}` };
+  return { datos, mandar, releer: () => setVez((v) => v + 1), ocupada: (orden, sobre = "") => ocupado === `${orden} ${sobre}` };
 }
 
 // ------------------------------------------------------------------- resumen
@@ -134,6 +134,60 @@ function Extincion({ d: { todas, emergencia }, mandar, ocupada }) {
       ${fila("Guardar pruebas", "Qué está en marcha, las conexiones y los registros de 24 horas, para mirarlo con calma.", "pruebas", "Guardar")}
     </ul>
     ${!emergencia && html`<p class="nota">El botón de emergencia, arriba, lo hace todo a la vez.</p>`}
+  </section>`;
+}
+
+// ---------------------------------------------------------------- simulacros
+const SIMULACROS = [
+  { cual: "ataque", unidad: "rompeolas-simulacro.service", titulo: "Un ataque",
+    que: "Busca claves, prueba contraseñas, manda una avalancha, mete un minero y obliga a cerrarlo todo. Lo recibe una web puesta aparte para eso.",
+    pregunta: "Se ataca a una web de mentira, puesta aparte. Las tuyas siguen funcionando igual." },
+  { cual: "copia", unidad: "copias-prueba.service", titulo: "Restaurar la copia",
+    que: "Como si este servidor hubiera desaparecido: se baja la copia entera y se arrancan con ella todas las apps, aparte de las de verdad.",
+    pregunta: "Se baja la última copia y se arrancan con ella todas las apps, aparte de las de verdad. El servidor irá más cargado hasta que acabe." },
+];
+const ARRANCANDO = 90000;  // lo que puede tardar en dar señales después de lanzarlo, en milisegundos
+
+const Ejercicios = ({ lista }) => html`<ul class="ejercicios">${lista.map((e) => html`<li key=${e.nombre}>
+  <p>${e.bien ? e.nombre : html`<${Situacion} nivel="critico">${e.nombre}<//>`}</p><span class="nota numeros">${duracion(e.segundos)}</span>
+  <p class="nota">${mayuscula(e.texto)}.</p></li>`)}</ul>`;
+
+function Simulacro({ cual, unidad, titulo, que, pregunta, hecho, unidades, releer }) {
+  const [lanzado, setLanzado] = useState(null);
+  const [ocupado, lanzar] = useAccion();
+  const ficha = unidades.find((u) => u.nombre === unidad);
+  const siguiente = unidades.find((u) => u.nombre === ficha?.programada)?.siguiente;
+  const { ejercicios = [], en_marcha: marcha, momento, dura } = hecho || {};
+  const mal = ejercicios.filter((e) => !e.bien);
+  // Hasta que cambie lo que había. No se comparan las horas: la de este aparato puede no ser la del servidor.
+  const empieza = !marcha && lanzado?.habia === momento && performance.now() - lanzado.cuando < ARRANCANDO;
+  const repetir = async () => {
+    if (!await confirmar({ titulo: `¿Hacer ahora el simulacro${cual === "ataque" ? " de ataque" : " de restauración"}?`, texto: pregunta, boton: "Empezar" })) return;
+    await lanzar("empezar", async () => {
+      await api(`/api/unidades/${unidad}/arrancar`, { metodo: "POST" });
+      setLanzado({ habia: momento, cuando: performance.now() });
+      releer();
+    });
+  };
+  const como = marcha ? html`<p role="status">En marcha: ${marcha.hechos} de ${marcha.total}.${marcha.ahora ? ` Ahora, «${marcha.ahora}».` : ""}</p>`
+    : empieza ? html`<p role="status">Empezando…</p>`
+    : !momento ? html`<p>Todavía no se ha hecho ninguno.</p>`
+    : html`<p>${mal.length ? html`<${Situacion} nivel="critico">${ejercicios.length - mal.length} de ${ejercicios.length} bien<//>` : `${ejercicios.length} de ${ejercicios.length} bien`}, <${Tiempo} ts=${momento} />${dura ? `, en ${duracion(dura)}` : ""}.</p>`;
+  return html`<div class="simulacro">
+    <div class="fila"><div class="fila__texto"><h3>${titulo}</h3>${como}</div>
+      ${ficha && html`<div class="fila__acciones"><${BotonAccion} ocupado=${Boolean(ocupado || marcha || empieza)} onClick=${repetir}>${marcha || empieza ? "En marcha" : momento ? "Repetir" : "Empezar"}<//></div>`}</div>
+    <p class="nota">${que}${siguiente ? ` El próximo, ${fecha(siguiente)}.` : ""}</p>
+    ${!marcha && mal.length > 0 && html`<${Ejercicios} lista=${mal} />`}
+    ${ejercicios.length > 0 && html`<details class="plegable"><summary>${marcha && cual === "copia" ? "Ver el de la última vez" : `Ver ${plural(ejercicios.length, "ejercicio", "ejercicios")}`}</summary><${Ejercicios} lista=${ejercicios} /></details>`}
+  </div>`;
+}
+
+function Simulacros({ d: { simulacros }, unidades, releer }) {
+  const hay = SIMULACROS.filter((s) => simulacros[s.cual] || unidades.some((u) => u.nombre === s.unidad));
+  if (!hay.length) return null;
+  return html`<section id="simulacros"><h2>Simulacros</h2>
+    <p>Lo que protege tus webs solo se sabe si funciona cuando se prueba. Se hacen solos cada cierto tiempo.</p>
+    <div class="simulacros">${hay.map((s) => html`<${Simulacro} key=${s.cual} ...${s} hecho=${simulacros[s.cual]} unidades=${unidades} releer=${releer} />`)}</div>
   </section>`;
 }
 
@@ -235,22 +289,23 @@ function Vigilancia({ d: { vivos, latidos, simulacro } }) {
     <dl class="datos">
       <dt>La puerta</dt><dd>${puesto("vigia", "rompeolas-vigia.service")}</dd>
       <dt>El servidor por dentro</dt><dd>${puesto("dentro", "rompeolas-dentro.service")}</dd>
-      <dt>Simulacro</dt><dd>${!simulacro ? "Todavía ninguno" : simulacro.falla ? html`<${Situacion} nivel="critico">Falló ${fecha(simulacro.momento)}: ${simulacro.falla}<//>` : html`Bien, <${Tiempo} ts=${simulacro.momento} />`}</dd>
+      <dt>Prueba diaria</dt><dd>${!simulacro ? "Todavía ninguna" : simulacro.falla ? html`<${Situacion} nivel="critico">Falló ${fecha(simulacro.momento)}: ${simulacro.falla}<//>` : html`Bien, <${Tiempo} ts=${simulacro.momento} />`}</dd>
     </dl>
-    <p class="nota">Una vez al día la puerta recibe un ataque de mentira, para saber que sigue cerrando.</p>
+    <p class="nota">Cada día alguien de mentira pisa una trampa, para saber que la puerta le cierra.</p>
   </section>`;
 }
 
 export function Seguridad() {
   const { datos } = useEstado();
-  const { datos: d, mandar, ocupada } = usePuerta();
+  const { datos: d, mandar, releer, ocupada } = usePuerta();
   const listo = Boolean(d?.webs);
   // Hasta que no llegan los datos no hay a dónde ir.
-  useEffect(() => { if (listo && location.hash) alSitio(location.hash); }, [listo]);
+  useEffect(() => { if (d && location.hash) alSitio(location.hash); }, [Boolean(d)]);
+  const simulacros = d && html`<${Simulacros} d=${d} unidades=${datos.unidades} releer=${releer} />`;
   if (d && !listo) {
     return html`<div class="pagina"><${Cabecera} titulo="Seguridad" />
       ${d.activa ? html`<${Vacio} titulo="La puerta de tus webs no contesta.">${d.error || "Acaba de arrancar: prueba en un momento."}<//>`
-        : html`<${Vacio} titulo="Tus webs no pasan por ninguna puerta.">Con Rompeolas delante, aquí se ve a quién ha parado y se corta un ataque con un botón. Pon su carpeta en <code>rompeolas</code>, en <code>~/.config/timon/timon.toml</code>.<//>`}</div>`;
+        : html`<${Vacio} titulo="Tus webs no pasan por ninguna puerta.">Con Rompeolas delante, aquí se ve a quién ha parado y se corta un ataque con un botón. Pon su carpeta en <code>rompeolas</code>, en <code>~/.config/timon/timon.toml</code>.<//>`}${simulacros}</div>`;
   }
   const appDe = (web) => datos.apps.find((a) => host(a.url) === web.dominio) || null;
   const nombreDe = (web) => appDe(web)?.nombre || web.nombre;
@@ -260,6 +315,7 @@ export function Seguridad() {
       ${listo && html`<${Frase} ...${comun} />`}<//>
     ${listo && html`${d.emergencia && html`<${Pasos} emergencia=${d.emergencia} ...${comun} />`}
       <div class="dos"><${Prevencion} ...${comun} /><${Extincion} ...${comun} /></div>
+      ${simulacros}
       <div class="dos">
         <div><${Webs} ...${comun} /><${Vetadas} ...${comun} /></div>
         <div><${Sucesos} ...${comun} /><${Equipos} ...${comun} /><${Vigilancia} ...${comun} /></div>

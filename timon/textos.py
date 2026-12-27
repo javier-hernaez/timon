@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 from datetime import date, datetime
+from typing import Any
 
 from .util import duracion
 
@@ -72,6 +73,16 @@ def navegador(agente: str) -> str:
     """«Firefox en Linux», a partir de lo que dice de sí mismo el navegador."""
     cual, donde = (next((nombre for marca, nombre in lista if marca in agente), "") for lista in (_NAVEGADORES, _APARATOS))
     return f"{cual} en {donde}" if cual and donde else cual or donde or "Navegador desconocido"
+
+
+def mayuscula(frase: str) -> str:
+    return frase[:1].upper() + frase[1:]
+
+
+def cuantos_bien(ejercicios: list[dict[str, Any]]) -> str:
+    """«19 de 19 bien», o «18 de 19 bien. Ha fallado: bajar la copia entera»."""
+    mal = [e["nombre"][:1].lower() + e["nombre"][1:] for e in ejercicios if not e["bien"]]
+    return f"{len(ejercicios) - len(mal)} de {len(ejercicios)} bien" + (f". Ha{'n' if len(mal) > 1 else ''} fallado: {lista_y(mal)}" if mal else "")
 
 
 def n(cantidad: int, singular: str, plural: str | None = None) -> str:

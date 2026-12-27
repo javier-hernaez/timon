@@ -81,8 +81,8 @@ con una boya donde hubo un incidente.
   puertos abiertos con quién escucha en cada uno.
 - **Consumo.** CPU y memoria de cada contenedor, ahora y en la última semana,
   con un aviso si alguno está a punto de llegar a su límite de memoria.
-- **Copias.** El resultado de la última copia y de la última prueba de
-  restauración, leídos de un `estado.json`.
+- **Copias.** El resultado de la última copia y del último simulacro de
+  restauración, leídos de dos ficheros JSON ([cuáles](#las-copias-de-seguridad)).
 
 Todo lo que pasa queda en la **bitácora**: caídas y recuperaciones, apps que se
 actualizan o se reinician, commits, PR, CI que se pone en rojo, copias hechas,
@@ -113,6 +113,8 @@ dan órdenes.
   en el sitio sin perder lo que tenga en memoria. El botón **Emergencia** hace
   todo a la vez y guarda antes las pruebas; después, la página dice por orden
   qué hay que hacer hasta volver a abrir.
+- **Simulacros.** Cómo ha ido el último de un ataque y el último de restaurar la
+  copia de seguridad, ejercicio a ejercicio, y un botón para repetirlos.
 - **Tus equipos** son los navegadores con los que has entrado en Timón. A esos
   no se les cierra nunca la puerta.
 
@@ -220,7 +222,7 @@ local = "http://192.168.1.1"
 | `imagenes` | `true` | preguntar si hay imágenes nuevas |
 | `centinela` / `centinela_apps` | rutas de Centinela | de dónde leer sus comprobaciones |
 | `clave_de_centinela` | `false` | entrar con la contraseña de Centinela en vez de con una propia |
-| `copias` | `"~/.local/share/copias"` | carpeta con `estado.json` y `ultima-prueba.json` |
+| `copias` | `"~/.local/share/copias"` | carpeta con el [resultado de las copias](#las-copias-de-seguridad) |
 | `rompeolas` | | carpeta de Rompeolas, la puerta de las webs; sin ella no sale la sección Seguridad |
 | `unidades_sistema` | `[]` | servicios del sistema que vigilar además de los de Centinela |
 | `comprobar_publicos` | `true` | probar las webs públicas por IPv4 e IPv6 |
@@ -234,6 +236,20 @@ En `[avisos]` se ajustan los umbrales: `disco` (85 %), `temperatura` (85 °C) y
 aviso). En `[claude]`: `activo`, `carpeta`, `modelo`, `esfuerzo`, `minutos`
 (60), `desde_internet` (`false`) y `desbloqueo_minutos` (5; 0 para pedir la
 clave en cada encargo).
+
+### Las copias de seguridad
+
+Timón no hace copias: enseña cómo le ha ido a lo que las haga. Basta con que deje
+en su carpeta `estado.json`, con `resultado` (`ok`, `aviso` o `error`) y `Fecha`.
+Todo lo demás se enseña tal cual, y tres claves salen además en el aviso si algo
+va mal: `Motivo`, `Avisos` y `En este equipo` (si la copia está hecha aquí pero no
+ha llegado a la nube).
+
+`ultima-prueba.json` es igual, para la última vez que se probó a restaurar. Si
+lleva `ejercicios`, una lista de `{nombre, bien, texto, segundos}`, y `dura`, en
+segundos, sale entera en Seguridad. Mientras se hace,
+`simulacro-en-marcha.json` dice por dónde va (`hechos`, `total` y `ahora`). El
+botón de repetirlo lanza `copias-prueba.service`, si existe.
 
 ## Seguridad
 
