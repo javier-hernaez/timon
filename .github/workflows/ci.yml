@@ -3,6 +3,7 @@ name: CI
 # Pruebas en todas las versiones de Python admitidas, la web en dos navegadores
 # de verdad, búsqueda de secretos y análisis estático. Las acciones van fijadas
 # por SHA, con su versión al lado: una etiqueta se puede mover, un commit no.
+# Las imágenes de las herramientas, igual, por huella; esas se suben a mano.
 
 on:
   push:
@@ -47,7 +48,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: node --check en cada módulo
         run: >
-          docker run --rm -v "$PWD:/src" -w /src node:22-alpine
+          docker run --rm -v "$PWD:/src:ro" -w /src
+          node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
           sh -c 'for f in $(find timon/web/estaticos -name "*.js"); do node --check "$f" || exit 1; done'
 
   navegador:
@@ -58,7 +60,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Usarla entera con los datos de la demo
         run: >
-          docker run --rm --ipc=host -v "$PWD:/timon:ro" -w /timon mcr.microsoft.com/playwright/python:v1.65.2-noble
+          docker run --rm --ipc=host -v "$PWD:/timon:ro" -w /timon
+          mcr.microsoft.com/playwright/python:v1.65.2-noble@sha256:38dd67fc654b56b3cba611e4c8eb71cd33750e1cd29eea2a5dc00b484817a75f
           sh -c "pip install -q --break-system-packages playwright==1.65.2 && python3 -m unittest tests.navegador"
 
   seguridad:
@@ -70,10 +73,12 @@ jobs:
           fetch-depth: 0
       - name: gitleaks
         run: >
-          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.28.0
+          docker run --rm -v "$PWD:/repo"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git /repo --redact --no-banner --exit-code 1
       - name: Semgrep (OWASP, Python, JavaScript, secretos)
         run: >
-          docker run --rm -v "$PWD:/src" semgrep/semgrep:1.140.0
+          docker run --rm -v "$PWD:/src"
+          semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
           semgrep scan --error --metrics=off
           --config p/owasp-top-ten --config p/python --config p/javascript --config p/secrets --config p/github-actions
