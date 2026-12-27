@@ -4,7 +4,7 @@ import { api, aplicarTema, avisar, cambiar, comprobarTodo, desconectar, estado, 
 import { BotonAccion, Cabecera, Opciones, Situacion, Tiempo, useAccion } from "../componentes/comun.js";
 import { Llaves } from "../componentes/llaves.js";
 import { SECCIONES } from "../componentes/secciones.js";
-import { duracion, navegador } from "../formato.js";
+import { duracion } from "../formato.js";
 import { alSitio } from "../rutas.js";
 
 function Navegador() {
@@ -33,7 +33,7 @@ function Sesiones({ sesiones, recargar }) {
   const [ocupado, lanzar] = useAccion();
   return html`<section id="sesiones"><h2>Sesiones abiertas</h2>
     <ul class="lista">${sesiones.map((s) => html`<li key=${s.creada + s.agente + s.ip} class="fila"><div class="fila__texto">
-      <p>${navegador(s.agente)}${s.actual ? html` <span class="nota">(esta)</span>` : ""}</p>
+      <p>${s.navegador}${s.actual ? html` <span class="nota">(esta)</span>` : ""}</p>
       <p class="nota">Desde ${s.ip}${COMO[s.metodo]}, usada <${Tiempo} ts=${s.usada} /></p></div></li>`)}</ul>
     ${sesiones.length > 1 && html`<p><${BotonAccion} ocupado=${ocupado} onClick=${() => lanzar("cerrar", async () => { await api("/api/sesiones/cerrar-otras", { metodo: "POST" }); await recargar(); }, { exito: "Solo queda abierta esta sesión." })}>Cerrar las demás<//></p>`}
   </section>`;
@@ -77,6 +77,7 @@ function Teclado() {
 const FUENTES = {
   centinela: "Comprobaciones de Centinela", docker: "Contenedores", consumo: "Lo que gasta cada contenedor", imagenes: "Imágenes nuevas", compose: "Ficheros compose", docker_disco: "Espacio de Docker",
   systemd: "Servicios y tareas", git: "Repos de este equipo", github: "GitHub", sistema: "Medidas del servidor", copias: "Copias de seguridad", publicos: "Acceso desde internet", puertos: "Puertos",
+  puerta: "La puerta de las webs",
 };
 
 function Datos() {

@@ -16,6 +16,7 @@ from tests.apoyo import Dispositivo, octetos
 from timon import llaves
 from timon.almacen import Almacen
 from timon.llaves import ErrorLlave, Llaves
+from timon.web.servidor import COOKIE_PUERTA
 
 RP, ORIGEN = "timon.ejemplo.com", "https://timon.ejemplo.com"
 
@@ -267,6 +268,8 @@ class Entrada(test_web.Web):
     def test_por_https_las_cookies_son_solo_de_esta_web(self) -> None:
         cabeceras = self.fuera("POST", "/api/entrar", {"clave": "clave-de-prueba"})[1]
         for cookie in cabeceras["set-cookie"].split("\n"):
+            if cookie.startswith(f"{COOKIE_PUERTA}="):
+                continue  # la lee la puerta que hay delante de todas las webs, y no abre ninguna
             self.assertTrue(cookie.startswith("__Host-") and "; Secure" in cookie and "; Path=/" in cookie and "Domain" not in cookie, cookie)
         # La que podría poner otra web del mismo dominio no cuenta.
         valor = self.galleta(cabeceras).split("=", 1)[1]

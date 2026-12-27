@@ -13,6 +13,7 @@ from unittest import mock
 
 from timon.demo import EquipoDemo, claude_de_mentira
 from timon.equipo import Equipo
+from timon.web.servidor import ORDENES
 
 TIMON = Path(__file__).parent.parent / "timon"
 
@@ -39,6 +40,11 @@ class Demo(unittest.TestCase):
             demo.traer(repo)
             self.assertIn("+", demo.cambios(repo, {"ruta": "app/carrito.py", "tipo": "modificado"}, False)["diff"])
             self.assertEqual(demo.commit(repo, "9f2c1ab")["autor"], "Ana")
+            for orden in ORDENES:
+                self.assertEqual(demo.mandar_puerta(orden, {"vetar": ["203.0.113.9", "--dias=1"], "perdonar": ["203.0.113.9"], "ataque": ["tienda", "--minutos=5"],
+                                                            "olvidar": ["Zk3uV9aQ"], "fin": []}.get(orden, ["todas", "--motivo=x"])), "")
+            demo.equipo_nuevo("Firefox en Linux")
+            self.assertIn("Firefox en Linux", [e["nombre"] for e in demo.leer_puerta()["equipos"]])
 
     def test_la_web_solo_llega_al_equipo_por_su_puerta(self) -> None:
         """Una llamada directa desde el servidor funcionaría también en la demo, y ahí tocaría el equipo de verdad."""

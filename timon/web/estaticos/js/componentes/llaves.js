@@ -2,7 +2,6 @@
 import { html, useState } from "../preact.js";
 import { api, avisar, cambiar, useEstado } from "../almacen.js";
 import { anadirLlave, conConfirmacion, firmar, hayLlaves } from "../llaves.js";
-import { navegador } from "../formato.js";
 import { BotonAccion, Dialogo, Senal, Tiempo, confirmar, copiar, useAccion } from "./comun.js";
 
 export function CamposClave({ conCodigo, etiqueta = "Contraseña", clave, setClave, codigo, setCodigo, error, autofocus = true }) {
@@ -47,7 +46,7 @@ function Confirmar({ confirmando, sesion }) {
     }
   };
   return html`<${Dialogo} titulo="Confirma que eres tú" clase="dialogo--pregunta" alCerrar=${cerrar}>
-    <p>Vas a cambiar cómo se entra en Timón.</p>
+    <p>${confirmando.motivo}</p>
     ${escribir ? html`<form class="formulario" onSubmit=${(e) => { e.preventDefault(); enviar(async () => ({ clave, codigo })); }}>
         <${CamposClave} conCodigo=${sesion.pide_llave} etiqueta=${sesion.clave_de_centinela ? "Contraseña de Centinela" : "Contraseña"} ...${{ clave, setClave, codigo, setCodigo, error }} />
         <${ErrorEntrada} error=${error} />
@@ -69,7 +68,7 @@ function Codigos({ codigos, alCerrar }) {
 }
 
 function NuevaLlave({ alCerrar, alTerminar }) {
-  const [nombre, setNombre] = useState(navegador(navigator.userAgent));
+  const [nombre, setNombre] = useState(useEstado().sesion.navegador);
   const [error, setError] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const crear = async (e) => {

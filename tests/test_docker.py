@@ -96,6 +96,16 @@ def _de_la_api(nombre: str, etiquetas: dict[str, str]) -> dict[str, Any]:
                               {"State": {"Status": "running"}, "Config": {"Image": "img"}, "Image": A})
 
 
+class DeUsarYTirar(unittest.TestCase):
+    def test_los_que_se_van_solos(self) -> None:
+        def una_vez(etiquetas: dict[str, str]) -> bool:
+            return docker._contenedor({"Id": "0" * 64, "Names": ["/x"], "Labels": etiquetas}, {})["una_vez"]
+
+        self.assertFalse(una_vez({"com.docker.compose.project": "fotos", "com.docker.compose.oneoff": "False"}))
+        self.assertTrue(una_vez({"com.docker.compose.project": "fotos", "com.docker.compose.oneoff": "True"}))
+        self.assertTrue(una_vez({"com.docker.compose.project": "simulacro-fotos", "simulacro": "restauracion"}))
+
+
 class EtiquetasPerdidas(unittest.TestCase):
     """Watchtower quita las etiquetas de Compose si iban dentro de la imagen vieja."""
 

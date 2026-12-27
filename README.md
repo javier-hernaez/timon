@@ -97,6 +97,31 @@ contenedores de una app mezclados por hora.
 
 ![La página del servidor](docs/servidor.png)
 
+## Prevenir y cortar ataques
+
+Si tus webs pasan por la puerta de Rompeolas, Timón tiene una sección más,
+Seguridad, desde la que se ve y se maneja. Va aparte porque las webs tienen que
+seguir protegidas aunque Timón esté parado: aquí solo se lee lo que hace y se le
+dan órdenes.
+
+- **Prevención.** Cuántas peticiones ha parado cada hora y en cada web, a quién
+  ha bloqueado, por qué y hasta cuándo. Una dirección se bloquea o se desbloquea
+  a mano.
+- **Extinción**, para un ataque que ya está en marcha. En una web o en todas:
+  modo ataque (durante una hora solo pasan tus equipos y quien ya tenga la
+  sesión abierta), cerrar las sesiones, cerrar la web o congelarla, que la para
+  en el sitio sin perder lo que tenga en memoria. El botón **Emergencia** hace
+  todo a la vez y guarda antes las pruebas; después, la página dice por orden
+  qué hay que hacer hasta volver a abrir.
+- **Tus equipos** son los navegadores con los que has entrado en Timón. A esos
+  no se les cierra nunca la puerta.
+
+Lo que la puerta hace sola llega también a Pendientes, a la bitácora y a los
+avisos del navegador. Bajar la guardia (desbloquear, abrir, quitar el modo
+ataque) pide confirmar quién eres; subirla, no.
+
+![La sección Seguridad](docs/seguridad.png)
+
 ## Apuntar cosas
 
 En Pendientes, junto a los avisos, puedes apuntar lo tuyo escribiendo como
@@ -196,6 +221,7 @@ local = "http://192.168.1.1"
 | `centinela` / `centinela_apps` | rutas de Centinela | de dónde leer sus comprobaciones |
 | `clave_de_centinela` | `false` | entrar con la contraseña de Centinela en vez de con una propia |
 | `copias` | `"~/.local/share/copias"` | carpeta con `estado.json` y `ultima-prueba.json` |
+| `rompeolas` | | carpeta de Rompeolas, la puerta de las webs; sin ella no sale la sección Seguridad |
 | `unidades_sistema` | `[]` | servicios del sistema que vigilar además de los de Centinela |
 | `comprobar_publicos` | `true` | probar las webs públicas por IPv4 e IPv6 |
 
@@ -231,8 +257,8 @@ Desde Timón se abren tus apps y se reinician contenedores y servicios, así que
   para la dirección de Timón. Si la pierdes, se entra con la contraseña y uno
   de los diez códigos de recuperación, que valen una vez. En el propio servidor
   basta la contraseña. Hasta que haya una llave, Timón lo recuerda en Pendientes.
-- Añadir o quitar llaves y crear códigos pide confirmar quién eres, aunque la
-  sesión esté abierta.
+- Añadir o quitar llaves, crear códigos y bajar la guardia de la puerta pide
+  confirmar quién eres, aunque la sesión esté abierta.
 - Las sesiones son un token aleatorio en una cookie `HttpOnly`,
   `SameSite=Strict` y, por HTTPS, con el prefijo `__Host-`; en la base de datos
   solo queda su SHA-256. Caducan tras 7 días sin usarse y, en cualquier caso, a
@@ -286,7 +312,7 @@ Desde Timón se abren tus apps y se reinician contenedores y servicios, así que
 
 ```
 timon/
-  fuentes/        una por origen de datos: git, docker, systemd, centinela, github, sistema…
+  fuentes/        una por origen de datos: git, docker, systemd, centinela, github, puerta, sistema…
   nucleo.py       planificador de las fuentes, estado compartido y lo derivado
   catalogo.py     junta lo descubierto en apps
   atencion.py     convierte el estado en avisos, de más a menos grave
@@ -298,7 +324,7 @@ timon/
   pases.py        firma los pases que abren las demás apps
   equipo.py       lo que se hace en el equipo cuando se pide: registros, reiniciar, diffs
   web/            servidor HTTP, API, eventos en directo y la web (sin compilación)
-  demo.py         datos inventados para la demo y las pruebas
+  demo.py         datos inventados para la demo y las pruebas (demo_puerta.py, los de Seguridad)
 ```
 
 Cada fuente se ejecuta a su ritmo en un grupo de hilos (el sistema cada 10 s,

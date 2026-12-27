@@ -17,6 +17,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from . import atencion, bitacora, catalogo, pases, rutas
 from .almacen import Almacen
@@ -30,6 +31,7 @@ from .fuentes.docker import ClienteDocker, FuenteCompose, FuenteConsumo, FuenteD
 from .fuentes.github import FuenteGitHub
 from .fuentes.iconos import FuenteIconos
 from .fuentes.imagenes import FuenteImagenes
+from .fuentes.puerta import FuentePuerta, Puerta
 from .fuentes.sistema import FuenteSistema, memoria
 from .fuentes.systemd import FuenteSystemd
 from .fuentes.varias import FuenteCopias, FuentePublicos, FuentePuertos
@@ -197,7 +199,7 @@ class Timon:
         self.estado = Estado()
         self.pendientes = Pendientes(almacen)
         self.docker = ClienteDocker(config.docker)
-        self.equipo = equipo or Equipo(self.docker)
+        self.equipo = equipo or Equipo(self.docker, Puerta(config.rompeolas) if config.rompeolas else None)
         self.apps: list[dict[str, Any]] = []
         self.unidades_permitidas: set[str] = set()
         self._recalcular = threading.Lock()
@@ -234,6 +236,8 @@ class Timon:
             fuentes.append(FuenteImagenes(self.docker, self.almacen))
         if c.publicos:
             fuentes.append(FuentePublicos(self._urls_publicas))
+        if c.rompeolas:
+            fuentes.append(FuentePuerta(self.equipo.leer_puerta))
         return fuentes
 
     def _unidades_sistema(self) -> list[str]:
@@ -325,8 +329,11 @@ class Timon:
         def proyecto(nombre_: str) -> str | None:
             return next((a["id"] for a in apps if a.get("docker") == nombre_), None)
 
+        def dominio(nombre_: str | None) -> str | None:
+            return next((a["id"] for a in apps if nombre_ and urlsplit(a.get("url") or "").hostname == nombre_), None)
+
         return {"nombre": nombre, "contenedor": contenedor, "unidad": unidad, "repo": repo, "slug": slug,
-                "proyecto": proyecto}
+                "proyecto": proyecto, "dominio": dominio}
 
     def _bitacora(self, fuente: str, instantanea: dict[str, dict[str, Any]]) -> None:
         entrada = instantanea.get(fuente) or {}
@@ -405,7 +412,8 @@ class Timon:
                 silenciados.append(aviso)
             else:
                 visibles.append(aviso)
-        self._estado_apps(visibles, centinela, despliegues, datos("docker"), datos("git"), datos("github"), datos("publicos"))
+        self._estado_apps(visibles, centinela, despliegues, datos("docker"), datos("git"), datos("github"), datos("publicos"),
+                          atencion.cerradas(contexto))
         sistema = datos("sistema")
         publico = {
             "generado": time.time(),
@@ -440,7 +448,8 @@ class Timon:
         self.estado.publicar(publico)
 
     def _estado_apps(self, avisos: list[dict[str, Any]], centinela: dict[str, Any], despliegues: dict[str, Any],
-                     docker: dict[str, Any], git: dict[str, Any], github: dict[str, Any], publicos: dict[str, Any]) -> None:
+                     docker: dict[str, Any], git: dict[str, Any], github: dict[str, Any], publicos: dict[str, Any],
+                     cerradas: dict[str, str]) -> None:
         por_app: dict[str, list[dict[str, Any]]] = {}
         for aviso in avisos:
             if aviso.get("app"):
@@ -453,10 +462,13 @@ class Timon:
             propios = por_app.get(app["id"], [])
             caidas = [a for a in propios if a["categoria"] == "caida" and a["nivel"] == "critico"]
             app["estado"] = "caido" if caidas else ("aviso" if any(a["categoria"] == "caida" for a in propios) else "ok")
-            app["problema"] = None if not caidas else "no responde" if any(a["no_responde"] for a in caidas) else "con fallos"
+            app["problema"] = cerradas.get(app["id"]) or (
+                None if not caidas else "no responde" if any(a["no_responde"] for a in caidas) else "con fallos")
             lista = [c for c in comprobaciones if c["app"] == (app.get("centinela") or app["id"])]
             mios = [contenedores[n] for n in app["contenedores"] if n in contenedores]
-            if not lista and not mios and not app["unidades"]:
+            if app["id"] in cerradas:
+                app["estado"] = "cerrada"
+            elif not lista and not mios and not app["unidades"]:
                 app["estado"] = "sin_vigilar"
             app["avisos"] = len(propios)
             app["comprobaciones"] = len(lista)
@@ -518,6 +530,20 @@ class Timon:
     def recomponer(self) -> None:
         with self._recalcular:
             self._componer(self.estado.instantanea())
+
+    @property
+    def con_puerta(self) -> bool:
+        return "puerta" in self.planificador.fuentes
+
+    def puerta(self) -> dict[str, Any]:
+        """Lo último que se sabe de la puerta de las webs; vacío si no hay o aún no se ha leído."""
+        return (self.estado.instantanea().get("puerta") or {}).get("datos") or {}
+
+    def releer_puerta(self) -> None:
+        """Ahora, sin esperar a su turno. Y otra vez después, por si había una lectura a medias con lo de antes."""
+        self.estado.poner_fuente("puerta", self.equipo.leer_puerta())
+        self._al_terminar("puerta")
+        self.planificador.forzar("puerta")
 
     def anotar_clave_debil(self, debil: bool) -> None:
         if debil != bool(self.almacen.recuerdo("clave_debil")):

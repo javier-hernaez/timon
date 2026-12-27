@@ -14,6 +14,11 @@ from typing import Sequence
 class OrdenFallida(RuntimeError):
     """Una orden externa terminó mal o no existe."""
 
+    def __init__(self, mensaje: str, codigo: int | None = None, salida: str = "") -> None:
+        super().__init__(mensaje)
+        self.codigo = codigo
+        self.salida = salida
+
 
 def ejecutar(
     orden: Sequence[str],
@@ -42,13 +47,14 @@ def ejecutar(
             check=False,
         )
     except FileNotFoundError as error:
-        raise OrdenFallida(f"no está instalado: {orden[0]}") from error
+        falta = f"no existe la carpeta {cwd}" if cwd and not os.path.isdir(cwd) else f"no está instalado: {orden[0]}"
+        raise OrdenFallida(falta) from error
     except subprocess.TimeoutExpired as error:
         raise OrdenFallida(f"{orden[0]} no respondió en {timeout:g} s") from error
     salida = resultado.stdout.decode("utf-8", "replace")
     if comprobar and resultado.returncode != 0:
         mensaje = resultado.stderr.decode("utf-8", "replace").strip() or salida.strip()
-        raise OrdenFallida(mensaje.splitlines()[-1] if mensaje else f"código {resultado.returncode}")
+        raise OrdenFallida(mensaje.splitlines()[-1] if mensaje else f"código {resultado.returncode}", resultado.returncode, salida)
     return salida
 
 

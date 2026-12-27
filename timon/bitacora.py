@@ -364,6 +364,22 @@ def _comparar_compose(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutor
     return eventos
 
 
+def _puerta(datos: dict[str, Any]) -> dict[str, Any]:
+    """Lo que ha hecho la puerta por su cuenta. Lo que se le manda desde Timón ya se apunta al mandarlo, con quién ha sido."""
+    sucesos = [s for s in datos["sucesos"] if s["gravedad"] != "apunte" and s["quien"] != "timon"]
+    dominios = {w["id"]: w["dominio"] for w in datos["webs"]}
+    return {"ultimo": max((s["id"] for s in datos["sucesos"]), default=0), "sucesos": [
+        {"id": s["id"], "ts": s["momento"], "grave": s["gravedad"] == "grave", "dominio": dominios.get(s["web"]), "texto": s["texto"]}
+        for s in reversed(sucesos)]}
+
+
+def _comparar_puerta(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutores) -> list[Evento]:
+    nuevos = [s for s in ahora["sucesos"] if s["id"] > antes["ultimo"]]
+    ahora["sucesos"] = []  # basta recordar por dónde se va
+    return [{"nivel": "critico" if s["grave"] else "aviso", "tipo": "seguridad", "app": r["dominio"](s["dominio"]), "texto": s["texto"], "ts": s["ts"]}
+            for s in nuevos]
+
+
 DETECTORES: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], Callable[..., list[Evento]]]] = {
     "centinela": (_centinela, _comparar_centinela),
     "docker": (_docker, _comparar_docker),
@@ -374,6 +390,7 @@ DETECTORES: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], Callable
     "sistema": (_sistema, _comparar_sistema),
     "publicos": (_publicos, _comparar_publicos),
     "compose": (_compose, _comparar_compose),
+    "puerta": (_puerta, _comparar_puerta),
 }
 
 
@@ -387,7 +404,7 @@ def detectar(fuente: str, antes: dict[str, Any] | None, datos: dict[str, Any],
     if antes is None:
         return resumen, []
     completos: Resolutores = {clave: resolver.get(clave, _nada) for clave in
-                              ("nombre", "contenedor", "unidad", "repo", "slug", "proyecto")}
+                              ("nombre", "contenedor", "unidad", "repo", "slug", "proyecto", "dominio")}
     completos["nombre"] = resolver.get("nombre", lambda x: x)
     return resumen, comparar(antes, resumen, completos)
 

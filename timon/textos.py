@@ -62,6 +62,18 @@ def dia(fecha: date, hoy: date) -> str:
     return f"el {fecha.day} de {MESES[fecha.month - 1]}"
 
 
+_NAVEGADORES = (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"),
+                ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+_APARATOS = (("iPhone", "un iPhone"), ("iPad", "un iPad"), ("Android", "Android"), ("Windows", "Windows"), ("Mac OS", "un Mac"),
+             ("Linux", "Linux"))
+
+
+def navegador(agente: str) -> str:
+    """«Firefox en Linux», a partir de lo que dice de sí mismo el navegador."""
+    cual, donde = (next((nombre for marca, nombre in lista if marca in agente), "") for lista in (_NAVEGADORES, _APARATOS))
+    return f"{cual} en {donde}" if cual and donde else cual or donde or "Navegador desconocido"
+
+
 def n(cantidad: int, singular: str, plural: str | None = None) -> str:
     """«1 fichero», «3 ficheros»; con «un»/«una» para el 1 si se pide en singular."""
     return f"{cantidad} {singular if cantidad == 1 else (plural or singular + 's')}"

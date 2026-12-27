@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from .almacen import Almacen
+from .textos import navegador
 
 log = logging.getLogger("timon.seguridad")
 
@@ -300,6 +301,18 @@ class Sesiones:
         fila = self._fila(token)
         return bool(fila and fila["confirmada"] + CONFIRMACION >= time.time())
 
+    def equipo(self, token: str | None) -> str:
+        """Con qué nombre conoce la puerta de las webs el equipo de esa sesión; vacío si no lo conoce."""
+        fila = self._fila(token)
+        return fila["equipo"] if fila else ""
+
+    def poner_equipo(self, token: str, equipo: str) -> None:
+        self.almacen.ejecutar("UPDATE sesiones SET equipo = ? WHERE huella = ?", (equipo, huella(token)))
+
+    def cerrar_equipo(self, equipo: str) -> int:
+        """Cierra las que haya abiertas en ese equipo."""
+        return self.almacen.ejecutar("DELETE FROM sesiones WHERE equipo = ? AND equipo <> ''", (equipo,))
+
     def cerrar(self, token: str | None) -> None:
         if token:
             self.almacen.ejecutar("DELETE FROM sesiones WHERE huella = ?", (huella(token),))
@@ -314,7 +327,8 @@ class Sesiones:
             (int(time.time()),))
         esta = huella(actual) if actual else None
         vigente = self._clave()
-        return [{**{k: f[k] for k in ("creada", "caduca", "usada", "agente", "ip", "metodo")}, "actual": f["huella"] == esta}
+        return [{**{k: f[k] for k in ("creada", "caduca", "usada", "agente", "ip", "metodo")}, "navegador": navegador(f["agente"]),
+                 "actual": f["huella"] == esta}
                 for f in filas if not self.cerradura or f["clave"] == vigente]
 
 

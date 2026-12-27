@@ -59,10 +59,12 @@ export function marcasDeTiempo(desde, hasta, ancho) {
     }
     return marcas;
   }
-  const cada = ancho >= 700 ? 3 : 6;
+  const dosDias = hasta - desde > 1.5 * DIA; // las horas salen dos veces: la medianoche lleva el nombre del día que empieza
+  const cada = (ancho >= 700 ? 3 : 6) * (dosDias ? 2 : 1);
   d.setMinutes(0, 0, 0);
   for (d.setHours(d.getHours() + 1); d / 1000 < hasta; d.setHours(d.getHours() + 1)) {
-    if (d.getHours() % cada === 0) marcas.push({ ts: d / 1000, texto: `${d.getHours()} h` });
+    if (d.getHours() % cada) continue;
+    marcas.push({ ts: d / 1000, texto: dosDias && !d.getHours() ? d.toLocaleDateString("es-ES", { weekday: "long" }) : `${d.getHours()} h` });
   }
   return marcas;
 }
@@ -138,6 +140,37 @@ export function Grafica({ puntos, desde, hasta, max = 100, formato, etiqueta, mi
     </svg>`}
     ${leido && html`<span class="lectura" style=${{ left: `${Math.max(50, Math.min(x(leido.ts), ancho - 50))}px`, top: mini ? "-26px" : "0px" }}><strong>${formato(leido.v)}</strong> ${cuando(leido.ts, largo)}</span>`}
     ${!buenos.length && !mini && html`<p class="grafica__vacia">Aparecerá en unos minutos.</p>`}
+  </div>`;
+}
+
+// Un número redondo por encima del más alto, para el tope de la escala.
+const redondo = (v) => { const base = 10 ** Math.floor(Math.log10(Math.max(v, 1))); return [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find((n) => n * base >= v) * base; };
+
+// Cuántas veces ha pasado algo en cada hora. `horas` son { ts, v, nota }, todas seguidas; `resumen` lo cuenta a quien no la ve.
+export function BarrasHoras({ horas, resumen }) {
+  const [nodo, { ancho, alto }] = useMedida();
+  const [techo, suelo] = [22, 20];
+  const [base, paso] = [alto - suelo, ancho / horas.length];
+  const hueco = paso > 6 ? 2 : 1;
+  const max = redondo(Math.max(10, ...horas.map((h) => h.v)));
+  const x = (i) => i * paso + hueco / 2;
+  const [indice, escuchas] = useLectura(horas.map((_, i) => x(i) + (paso - hueco) / 2), ancho);
+  // Una sola vez entre miles tiene que verse: de dos píxeles no baja.
+  const barra = ({ v }, i) => {
+    const [largo, w] = [Math.max(2, (v / max) * (base - techo)), paso - hueco];
+    const r = Math.min(4, w / 2, largo);
+    return `M${x(i).toFixed(1)} ${base}v${(r - largo).toFixed(1)}q0 ${-r} ${r} ${-r}h${(w - 2 * r).toFixed(1)}q${r} 0 ${r} ${r}v${(largo - r).toFixed(1)}z`;
+  };
+  const [desde, hasta] = [horas[0].ts, horas.at(-1).ts + 3600];
+  const enX = (ts) => ((ts - desde) / (hasta - desde)) * ancho;
+  const leida = indice === null ? null : horas[indice];
+  return html`<div class="grafica" ref=${nodo} role="img" aria-label=${resumen} tabindex="0" ...${escuchas}>
+    ${ancho > 0 && html`<svg width=${ancho} height=${alto} aria-hidden="true">
+      <path d=${`M0 ${base + 0.5}H${ancho}M0 ${techo + 0.5}H${ancho}`} class="grafica__base" /><text y=${techo - 6} class="grafica__tope">${max.toLocaleString("es-ES")}</text>
+      ${marcasDeTiempo(desde, hasta, ancho).filter((m) => enX(m.ts) > 26 && enX(m.ts) < ancho - 26).map((m) => html`<text key=${m.ts} x=${enX(m.ts)} y=${alto - 4} class="grafica__hora">${m.texto}</text>`)}
+      ${horas.map((h, i) => h.v > 0 && html`<path key=${h.ts} d=${barra(h, i)} class=${`grafica__barra ${i === indice ? "grafica__barra--leida" : ""}`} />`)}
+    </svg>`}
+    ${leida && html`<span class="lectura" style=${{ left: `${Math.max(90, Math.min(x(indice), ancho - 90))}px`, top: "0px" }}><strong>${leida.v.toLocaleString("es-ES")}</strong> ${cuando(leida.ts, true)}${leida.nota ? `, ${leida.nota}` : ""}</span>`}
   </div>`;
 }
 

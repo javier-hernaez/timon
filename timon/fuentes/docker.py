@@ -283,7 +283,8 @@ def _contenedor(resumen: dict[str, Any], detalle: dict[str, Any]) -> dict[str, A
         "fuente": etiquetas.get("org.opencontainers.image.source"),
         "titulo": etiquetas.get("org.opencontainers.image.title"),
         "watchtower": etiquetas.get("com.centurylinklabs.watchtower.enable") == "true",
-        "una_vez": etiquetas.get("com.docker.compose.oneoff") == "True",
+        # Los de un simulacro de restauración también se van solos: no son otra app ni una caída.
+        "una_vez": etiquetas.get("com.docker.compose.oneoff") == "True" or "simulacro" in etiquetas,
         "perdido": False,
         "puertos": unicos,
     }

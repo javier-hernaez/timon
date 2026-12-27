@@ -150,6 +150,10 @@ ESQUEMA = [
     ALTER TABLE sesiones ADD COLUMN paises TEXT NOT NULL DEFAULT '';
     ALTER TABLE sesiones ADD COLUMN confirmada INTEGER NOT NULL DEFAULT 0;
     """,
+    # 7: con qué nombre conoce la puerta de las webs el equipo de cada sesión
+    """
+    ALTER TABLE sesiones ADD COLUMN equipo TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 DIAS_BITACORA = 120

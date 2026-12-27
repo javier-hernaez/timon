@@ -40,13 +40,13 @@ export async function anadirLlave(nombre) {
 }
 
 // ------------------------------------------------------------ confirmar quién eres
-// Hace algo delicado. Si el servidor pide antes confirmar quién eres, lo pregunta y lo vuelve a intentar.
-export async function conConfirmacion(funcion) {
+// Hace algo delicado. Si el servidor pide antes confirmar quién eres, lo pregunta, diciendo para qué, y lo vuelve a intentar.
+export async function conConfirmacion(funcion, motivo = "Vas a cambiar cómo se entra en Timón.") {
   try {
     return await funcion();
   } catch (error) {
     if (!error.datos?.confirmar) throw error;
-    await new Promise((bien, mal) => cambiar({ confirmando: { bien, mal } }));
+    await new Promise((bien, mal) => cambiar({ confirmando: { bien, mal, motivo } }));
     return funcion();
   }
 }

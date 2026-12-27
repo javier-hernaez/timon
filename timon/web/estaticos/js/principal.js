@@ -21,6 +21,7 @@ import { Inicio } from "./vistas/inicio.js";
 import { Pendientes } from "./vistas/pendientes.js";
 import { Perdida } from "./vistas/perdida.js";
 import { Repo } from "./vistas/repo.js";
+import { Seguridad } from "./vistas/seguridad.js";
 import { Servidor } from "./vistas/servidor.js";
 
 const VISTAS = {
@@ -28,6 +29,7 @@ const VISTAS = {
   apps: ({ id }) => (id ? html`<${App} key=${id} id=${id} />` : html`<${Apps} />`),
   codigo: ({ id, sub }) => (id ? html`<${Repo} key=${id} nombre=${id} sub=${sub} />` : html`<${Codigo} />`),
   servidor: ({ id }) => html`<${Servidor} parte=${id} />`,
+  seguridad: () => html`<${Seguridad} />`,
   pendientes: () => html`<${Pendientes} />`,
   bitacora: () => html`<${Bitacora} />`,
   claude: ({ id }) => html`<${Claude} id=${id} />`,

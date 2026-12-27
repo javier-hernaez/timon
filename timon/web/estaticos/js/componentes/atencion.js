@@ -9,10 +9,10 @@ export const importantes = (avisos) => avisos.filter((a) => a.nivel !== "info");
 
 const PLAZOS = [["hora", "una hora"], ["manana", "hasta mañana"], ["semana", "una semana"], ["cambio", "hasta que cambie"]];
 
-async function silenciar(aviso, hasta, texto) {
+async function silenciar(aviso, hasta, hecho) {
   try {
     await api("/api/silencios", { metodo: "POST", cuerpo: { id: aviso.id, hasta } });
-    avisar(`Silenciado ${texto}.`, { accion: { texto: "Deshacer", funcion: () => quitarSilencio(aviso) } });
+    avisar(hecho, { accion: { texto: "Deshacer", funcion: () => quitarSilencio(aviso) } });
     cargarEstado();
   } catch (error) {
     avisar(error.message, { tono: "critico" });
@@ -39,15 +39,20 @@ const opcionesDe = (aviso) => [
   estado.claude?.disponible && aviso.categoria !== "pendiente" && { texto: "Pedir a Claude", icono: "claude", hacer: () => pedirAClaude({ aviso: aviso.id, titulo: aviso.titulo, app: aviso.app }) },
   aviso.categoria !== "pendiente" && { texto: "Apuntar como pendiente", icono: "pendientes", hacer: () => apuntar(aviso) },
   null,
-  ...PLAZOS.map(([hasta, texto]) => ({ texto: `Silenciar ${texto}`, icono: hasta === "cambio" ? "silenciar" : "reloj", hacer: () => silenciar(aviso, hasta, texto) })),
+  ...PLAZOS.map(([hasta, texto]) => ({ texto: `Silenciar ${texto}`, icono: hasta === "cambio" ? "silenciar" : "reloj", hacer: () => silenciar(aviso, hasta, `Silenciado ${texto}.`) })),
 ];
+
+// Lo que ya ha pasado no se arregla: basta con que lo haya visto. Si vuelve a pasar, avisa otra vez.
+function BotonVisto({ aviso }) {
+  return html`<button type="button" class="boton" onClick=${() => silenciar(aviso, "cambio", "Visto. Si vuelve a pasar, avisará otra vez.")}>Visto</button>`;
+}
 
 function Externo({ url }) {
   const texto = url.includes("github.com") ? "Ver en GitHub" : "Abrir";
   return html`<a class="boton" href=${url} target="_blank" rel="noopener">${texto}</a>`;
 }
 
-const ICONO_CATEGORIA = { servidor: "servidor", copias: "copia", github: "codigo", codigo: "codigo", despliegue: "contenedor", docker: "contenedor", pendiente: "pendientes", timon: "ajustes", caida: "servidor" };
+const ICONO_CATEGORIA = { seguridad: "escudo", servidor: "servidor", copias: "copia", github: "codigo", codigo: "codigo", despliegue: "contenedor", docker: "contenedor", pendiente: "pendientes", timon: "ajustes", caida: "servidor" };
 
 const sinNombre = (titulo, app) => {
   const nombre = [app?.nombre, app?.repo].find((n) => n && titulo.startsWith(`${n}: `));
@@ -59,7 +64,7 @@ export function Aviso({ aviso, breve = false, sinIcono = false }) {
   const app = appPorId(aviso.app);
   const titulo = sinIcono ? sinNombre(aviso.titulo, app) : aviso.titulo; // en la página de la app sobra decir cuál es
   const botones = [
-    ...aviso.acciones.map((accion, i) => html`<${BotonDeAccion} key=${i} accion=${accion} />`),
+    ...aviso.acciones.map((accion, i) => (accion.tipo === "visto" ? html`<${BotonVisto} key=${i} aviso=${aviso} />` : html`<${BotonDeAccion} key=${i} accion=${accion} />`)),
     aviso.enlace && html`<${Externo} key="enlace" url=${aviso.enlace} />`,
   ].filter(Boolean);
   return html`<li class=${`aviso aviso--${aviso.nivel} ${sinIcono ? "aviso--solo" : ""}`}>

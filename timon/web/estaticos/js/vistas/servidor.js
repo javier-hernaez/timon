@@ -1,6 +1,6 @@
 // Servidor: la máquina, debajo de la línea de agua. Su evolución, lo que corre en ella y por dónde se entra.
-import { html, useEffect, useMemo, useState } from "../preact.js";
-import { api, useEstado } from "../almacen.js";
+import { html, useMemo, useState } from "../preact.js";
+import { useEstado, usePeriodico } from "../almacen.js";
 import { Enlace, rutaApp } from "../rutas.js";
 import { LineaDeAgua } from "../componentes/agua.js";
 import { Cabecera, IconoApp, Opciones, Partes, Senal, Situacion, Vacio } from "../componentes/comun.js";
@@ -11,20 +11,6 @@ import { FIJO, bytes, duracion, fecha, hace, plural, porcentaje, velocidad } fro
 const HORA = 3600;
 const grados = (v) => (v == null ? "—" : `${Math.round(v)}${FIJO}°C`);
 const tantoPorCiento = (v) => porcentaje(v);
-
-// Vuelve a pedir algo cada cierto tiempo mientras la página se vea.
-function usePeriodico(ruta, segundos) {
-  const [datos, setDatos] = useState(null);
-  useEffect(() => {
-    if (!ruta) return undefined;
-    let vivo = true;
-    const cargar = () => api(ruta).then((d) => vivo && setDatos(d)).catch(() => {}); // si falla, se queda lo que había
-    cargar();
-    const cada = setInterval(() => { if (!document.hidden) cargar(); }, segundos * 1000);
-    return () => { vivo = false; clearInterval(cada); };
-  }, [ruta]);
-  return datos;
-}
 
 // ------------------------------------------------------------------- resumen
 function Medida({ nombre, valor, nota, alta, clase = "", ...grafica }) {

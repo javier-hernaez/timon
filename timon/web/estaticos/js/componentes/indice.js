@@ -108,7 +108,7 @@ function Ficha({ app, alOrdenar }) {
     <${EnlaceApp} app=${app} class="ficha__enlace" title=${app.descripcion || undefined} ...${gestos}>
       <${IconoApp} app=${app} tam="g" />
       <span class="ficha__nombre">${app.nombre}</span>
-      ${app.problema ? html`<span class="ficha__estado">${app.problema}</span>` : lejos ? html`<span class="ficha__estado ficha__estado--leve">solo en el servidor</span>` : null}
+      ${app.problema ? html`<span class=${`ficha__estado ${app.estado === "cerrada" ? "ficha__estado--aviso" : ""}`}>${app.problema}</span>` : lejos ? html`<span class="ficha__estado ficha__estado--leve">solo en el servidor</span>` : null}
     <//>
     <button type="button" class="ficha__mas" aria-label=${`Opciones de ${app.nombre}`} aria-haspopup="menu" onClick=${(e) => menu(e.currentTarget)}><${Icono} nombre="mas" /></button>
   </li>`;

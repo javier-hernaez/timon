@@ -25,11 +25,12 @@ from urllib.parse import parse_qs
 from playwright.sync_api import Page, expect, sync_playwright
 
 from tests.test_acceso import abrir_pase
+from timon import demo
 
 CLAVE = "clave-de-prueba"
 CLAVE_CLAUDE = "otra-clave-larga-solo-para-claude"
 PAGINAS = ("/", "/apps", "/apps/tienda", "/apps/docs", "/codigo", "/codigo/tienda", "/servidor", "/servidor/contenedores", "/servidor/servicios",
-           "/servidor/red", "/pendientes", "/bitacora", "/claude", "/ajustes", "/no-existe")
+           "/servidor/red", "/seguridad", "/pendientes", "/bitacora", "/claude", "/ajustes", "/no-existe")
 # Lo que se puede pulsar o rellenar y no dice qué es.
 SIN_NOMBRE = """() => [...document.querySelectorAll("a, button, input:not([hidden]), select, textarea, [role=img]")]
   .filter((e) => !(e.innerText || e.ariaLabel || e.placeholder || e.labels?.length || "").toString().trim() && e.checkVisibility()).map((e) => e.outerHTML.slice(0, 160))"""
@@ -154,6 +155,8 @@ class Navegador:
         for tabla in ("silencios", "intentos", "pendientes WHERE titulo = 'Llamar al fontanero'"):
             TIMON.almacen.ejecutar(f"DELETE FROM {tabla}")
         TIMON.almacen.recordar("preferencias", {})
+        demo._PUERTA.__init__()
+        TIMON.releer_puerta()
         TIMON.recomponer()
 
     def tearDown(self) -> None:
@@ -533,6 +536,71 @@ class Navegador:
                 self.assertLess(caja["y"], nombre["y"] + nombre["height"], f"{fila} {parte}")
                 self.assertGreater(caja["x"], nombre["x"] + nombre["width"] - 1, f"{fila} {parte}")
 
+    # --------------------------------------------------------- seguridad
+    def test_cerrar_una_web_y_abrirla(self) -> None:
+        pagina = self.ir("/seguridad")
+        fila = pagina.locator("#webs .fila", has_text="Fotos")
+        fila.get_by_role("button", name="Opciones de Fotos").click()
+        self.abierto(".menu").get_by_role("menuitem", name="Cerrar", exact=True).click()
+        self.abierto(".dialogo").get_by_role("button", name="Cerrar la web").click()
+        expect(fila.get_by_text("Cerrada")).to_be_visible()
+        # Está cerrada porque se ha querido: se dice, pero no como un fallo.
+        self.ir("/apps")
+        expect(pagina.locator(".fila--app", has_text="Fotos").locator(".situacion--aviso")).to_have_text("Cerrada")
+        self.ir("/seguridad")
+        fila.get_by_role("button", name="Abrir", exact=True).click()
+        expect(fila.get_by_text("Cerrada")).to_have_count(0)
+
+    def test_desbloquear_pide_confirmar_quien_eres(self) -> None:
+        pagina = self.ir("/seguridad")
+        TIMON.almacen.ejecutar("UPDATE sesiones SET confirmada = 0")
+        fila = pagina.locator("#vetadas .fila", has_text="203.0.113.84")
+        fila.get_by_role("button", name="Desbloquear").click()
+        dialogo = self.abierto(".dialogo")
+        expect(dialogo).to_contain_text("Vas a dejar pasar otra vez a 203.0.113.84.")
+        dialogo.get_by_label("Contraseña").fill(CLAVE)
+        dialogo.get_by_role("button", name="Confirmar").click()
+        expect(fila).to_have_count(0)
+
+    def test_bloquear_a_mano(self) -> None:
+        pagina = self.ir("/seguridad")
+        pagina.get_by_text("Bloquear una dirección a mano").click()
+        formulario = pagina.locator(".bloquear")
+        formulario.get_by_label("Dirección IP").fill("no es una dirección")
+        formulario.get_by_role("button").click()
+        expect(pagina.locator(".tostada")).to_contain_text("Eso no es una dirección IP")
+        formulario.get_by_label("Dirección IP").fill("203.0.113.200")
+        formulario.get_by_label("Durante cuánto tiempo").select_option("Para siempre")
+        formulario.get_by_role("button").click()
+        expect(pagina.locator("#vetadas .fila").first).to_contain_text("La bloqueaste tú. Para siempre.")
+
+    def test_una_emergencia_de_principio_a_fin(self) -> None:
+        pagina = self.ir("/seguridad")
+        pagina.locator(".cabecera").get_by_role("button", name="Emergencia").click()
+        self.abierto(".dialogo").get_by_role("button", name="Cerrar todo").click()
+        pasos = pagina.locator(".pasos-emergencia")
+        expect(pasos.locator("li")).to_have_count(6)
+        pasos.get_by_role("link", name="tus equipos").click()
+        expect(pagina.locator("#equipos")).to_be_in_viewport()
+        self.ir("/")
+        expect(pagina.locator("h1")).to_have_text("Emergencia: todo está cerrado")
+        pagina.locator(".aviso", has_text="Emergencia").get_by_role("link", name="Ver seguridad").click()
+        pasos.get_by_role("button", name="Abrir todo").click()
+        expect(pasos).to_have_count(0)
+        expect(pagina.locator(".cabecera").get_by_role("button", name="Emergencia")).to_be_visible()
+
+    def test_lo_que_ya_se_ha_visto_deja_de_avisar(self) -> None:
+        demo._PUERTA._suceso("grave", "intruso", "fotos", "Han entrado desde fuera")
+        TIMON.releer_puerta()
+        pagina = self.ir("/pendientes")
+        aviso = pagina.locator(".aviso", has_text="Posible intruso en Fotos")
+        aviso.get_by_role("button", name="Visto").click()
+        expect(aviso).to_have_count(0)
+        demo._PUERTA._suceso("grave", "intruso", "fotos", "Han entrado otra vez")
+        TIMON.releer_puerta()
+        expect(aviso).to_contain_text("Han entrado otra vez")
+
+    # --------------------------------------------------------- registros
     def test_registros(self) -> None:
         pagina = self.ir("/servidor/contenedores")
         fila = pagina.locator(".fila--contenedor", has_text="tienda-worker-1")

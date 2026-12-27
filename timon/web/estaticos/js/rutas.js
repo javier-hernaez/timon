@@ -2,7 +2,7 @@
 import { html } from "./preact.js";
 import { cambiar, estado } from "./almacen.js";
 
-const PAGINAS = new Set(["apps", "codigo", "servidor", "pendientes", "bitacora", "claude", "ajustes", "abrir"]);
+const PAGINAS = new Set(["apps", "codigo", "servidor", "seguridad", "pendientes", "bitacora", "claude", "ajustes", "abrir"]);
 
 const limpio = (parte) => { try { return decodeURIComponent(parte); } catch { return parte; } };
 

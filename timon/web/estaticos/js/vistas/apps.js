@@ -9,7 +9,7 @@ import { FIJO, listaY, plural, porcentaje } from "../formato.js";
 
 function Como({ app }) {
   const { datos } = useEstado();
-  if (app.problema) return html`<${Situacion} nivel="critico">${app.problema[0].toUpperCase() + app.problema.slice(1)}<//>`;
+  if (app.problema) return html`<${Situacion} nivel=${app.estado === "cerrada" ? "aviso" : "critico"}>${app.problema[0].toUpperCase() + app.problema.slice(1)}<//>`;
   if (app.estado === "sin_vigilar") return html`<span class="nota">${app.repo ? "Solo código" : "Sin vigilar"}</span>`;
   const aviso = datos.atencion.find((a) => a.app === app.id && a.categoria === "caida");
   if (aviso) return html`<${Situacion} nivel="aviso">${aviso.titulo.replace(`${app.nombre}: `, "").replace(/^./, (l) => l.toUpperCase())}<//>`;
@@ -32,9 +32,9 @@ function Fila({ app }) {
 export function Apps() {
   const { datos } = useEstado();
   const grupos = useMemo(() => [...new Set(datos.apps.map((a) => a.grupo))].map((grupo) => [grupo, datos.apps.filter((a) => a.grupo === grupo)]), [datos.apps]);
-  const mal = datos.apps.filter((a) => a.problema);
+  const [mal, cerradas] = [datos.apps.filter((a) => a.problema && a.estado !== "cerrada"), datos.apps.filter((a) => a.estado === "cerrada")];
   return html`<div class="pagina">
-    <${Cabecera} titulo="Apps">${plural(datos.apps.length, "app", "apps")}. ${mal.length ? `${mal.length === 1 ? "Falla" : "Fallan"} ${listaY(mal.map((a) => a.nombre))}.` : "Todas las que se vigilan funcionan."} Las barras son las últimas 24 horas.<//>
+    <${Cabecera} titulo="Apps">${plural(datos.apps.length, "app", "apps")}. ${mal.length ? `${mal.length === 1 ? "Falla" : "Fallan"} ${listaY(mal.map((a) => a.nombre))}.` : cerradas.length ? "Las demás que se vigilan funcionan." : "Todas las que se vigilan funcionan."}${cerradas.length ? html` Cerradas en <${Enlace} a="/seguridad">Seguridad<//>: ${listaY(cerradas.map((a) => a.nombre))}.` : ""} Las barras son las últimas 24 horas.<//>
     ${!datos.apps.length && html`<${Vacio} titulo="Todavía no hay apps.">Timón las encuentra solo en Docker y en Centinela, o las lees de <code>~/.config/timon/timon.toml</code>.<//>`}
     ${grupos.map(([grupo, apps]) => html`<section key=${grupo}><h2>${grupo}</h2><ul class="lista">${apps.map((app) => html`<${Fila} key=${app.id} app=${app} />`)}</ul></section>`)}
   </div>`;

@@ -15,12 +15,15 @@ Defensas, además de la clave y las sesiones (ver seguridad.py):
   eres si hace más de cinco minutos de la última vez.
 - /abrir/<app> entrega a cada app un pase firmado (ver pases.py); es la única
   página que puede mandar un formulario fuera, y solo a esa app.
+- Desde una sesión se pueden cerrar webs, pero para volver a abrirlas o perdonar a
+  alguien hay que confirmar quién eres.
 - Los encargos a Claude piden una clave aparte y solo se aceptan desde el propio
   equipo, la red de casa o Tailscale.
 """
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import html
 import ipaddress
@@ -33,7 +36,6 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -64,12 +66,16 @@ from ..seguridad import (
     leer_clave,
     problemas_clave,
 )
+from ..textos import navegador
 
 log = logging.getLogger("timon.web")
 
 ESTATICOS = Path(__file__).parent / "estaticos"
 COOKIE = "timon"
 COOKIE_EQUIPO = "timon-equipo"
+# La que enseña a la puerta de las webs un equipo que ya conoce. De ella solo se guarda el principio, que es como se le nombra.
+COOKIE_PUERTA = "__Secure-puerta"
+LARGO_EQUIPO = 8
 MAX_CUERPO = 64 * 1024
 MAX_SSE = 40
 MAX_CONEXIONES = 120
@@ -117,6 +123,17 @@ PAGINA_ABRIR = """<!doctype html>
 </body>
 </html>
 """
+# Lo que se le puede mandar a la puerta de las webs, con el nivel y el texto que deja en la bitácora.
+ORDENES = {
+    "vetar": ("info", "Has bloqueado {}"), "perdonar": ("info", "Has desbloqueado {}"),
+    "ataque": ("aviso", "Has puesto el modo ataque en {}"), "calma": ("info", "Has quitado el modo ataque en {}"),
+    "cortar": ("aviso", "Has cerrado {}"), "abrir": ("info", "Has vuelto a abrir {}"), "expulsar": ("aviso", "Has cerrado las sesiones de {}"),
+    "congelar": ("aviso", "Has congelado {}"), "descongelar": ("info", "Has descongelado {}"), "olvidar": ("info", "Has olvidado el equipo «{}»"),
+    "pruebas": ("info", "Has guardado pruebas"), "emergencia": ("critico", "Emergencia: lo has cerrado todo"),
+    "fin": ("aviso", "Fin de la emergencia: lo has vuelto a abrir todo"),
+}
+BAJAN_LA_GUARDIA = {"perdonar", "calma", "abrir", "descongelar", "olvidar", "fin"}
+DIRECCION = re.compile(r"[0-9A-Fa-f:.]{2,45}(/64)?")
 REDES_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COMPRIMIBLES = ("application/json", "text/", "application/javascript", "image/svg+xml", "application/manifest+json")
 
@@ -142,12 +159,9 @@ class Peticion:
 
     @property
     def cookies(self) -> dict[str, str]:
-        galleta = SimpleCookie()
-        try:
-            galleta.load(self.cabeceras.get("Cookie", ""))
-        except Exception:
-            return {}
-        return {k: v.value for k, v in galleta.items()}
+        # Una a una: con SimpleCookie, una rara puesta por otra web del mismo dominio dejaría sin leer las demás.
+        pares = (trozo.partition("=") for trozo in self.cabeceras.get("Cookie", "").split(";"))
+        return {nombre.strip(): valor.strip() for nombre, igual, valor in pares if igual}
 
     def galleta(self, nombre: str) -> str | None:
         """El valor de una cookie de Timón. Por HTTPS solo vale la que lleva el prefijo __Host-."""
@@ -247,6 +261,7 @@ class Api:
         self.guardia = GuardiaClaude(timon.almacen, rutas.fichero_clave_claude())
         self.hosts: set[str] = set()
         self.sse_activos = threading.BoundedSemaphore(MAX_SSE)
+        self._presentando = threading.Lock()
         self.rutas: list[Ruta] = []
         self._registrar()
 
@@ -295,6 +310,8 @@ class Api:
         r("POST", "/api/silencios", Api.silenciar)
         r("DELETE", r"/api/silencios/(?P<id>.+)", Api.quitar_silencio)
         r("GET", "/api/bitacora", Api.bitacora)
+        r("GET", "/api/seguridad", Api.seguridad)
+        r("POST", rf"/api/seguridad/(?P<orden>{'|'.join(ORDENES)})", Api.mandar_puerta)
         r("GET", "/api/claude", Api.claude)
         r("POST", "/api/claude", Api.encargar)
         r("GET", r"/api/claude/(?P<id>\d+)", Api.encargo)
@@ -321,7 +338,9 @@ class Api:
         return Respuesta({"ok": bien, "version": __version__}, 200 if bien else 503)
 
     def sesion(self, peticion: Peticion) -> Respuesta:
-        situacion = self.sesiones.situacion(peticion.galleta(COOKIE), peticion.pais)
+        token = peticion.galleta(COOKIE)
+        situacion = self.sesiones.situacion(token, peticion.pais)
+        cookies = self._presentar(peticion, token) if situacion == "abierta" else []
         return Respuesta({
             "autenticado": situacion == "abierta",
             "otro_pais": situacion == "otro_pais",
@@ -329,8 +348,9 @@ class Api:
             "clave_de_centinela": self.cerradura.es_de_centinela,
             "pide_llave": self._pide_llave(peticion),
             "local": peticion.es_local,
+            "navegador": navegador(peticion.cabeceras.get("User-Agent", "")),
             "version": __version__,
-        })
+        }, cabeceras={"Set-Cookie": cookies})
 
     @staticmethod
     def _galleta(peticion: Peticion, valor: str, edad: int, nombre: str = COOKIE) -> str:
@@ -351,7 +371,32 @@ class Api:
         como = {"clave": "con la contraseña", "llave": "con una llave de acceso", "codigo": "con un código de recuperación"}[metodo]
         self._anotar(peticion, "aviso" if metodo == "codigo" else "info", f"Entrada en Timón {como} desde {peticion.ip}")
         return Respuesta({"ok": True}, cabeceras={"Set-Cookie": [
-            self._galleta(peticion, token, DURACION_SESION), self._galleta(peticion, str(marca), DURACION_EQUIPO, COOKIE_EQUIPO)]})
+            self._galleta(peticion, token, DURACION_SESION), self._galleta(peticion, str(marca), DURACION_EQUIPO, COOKIE_EQUIPO),
+            *self._presentar(peticion, token)]})
+
+    def _presentar(self, peticion: Peticion, token: str | None) -> list[str]:
+        """La cookie con la que la puerta de las webs conocerá este equipo, si aún no lo conoce.
+
+        Cada sesión recibe una: si el navegador no la guarda, no se le hace otra en cada visita.
+        """
+        dominio = self.timon.puerta().get("dominio")
+        if not token or not dominio or not peticion.https or not peticion.anfitrion.endswith(f".{dominio}"):
+            return []
+        with self._presentando:
+            conocidos = {e["id"] for e in self.timon.puerta()["equipos"]}
+            trae, suyo = (peticion.cookies.get(COOKIE_PUERTA) or "")[:LARGO_EQUIPO], self.sesiones.equipo(token)
+            if trae in conocidos and trae != suyo:
+                self.sesiones.poner_equipo(token, trae)
+            if trae in conocidos or suyo in conocidos:
+                return []
+            try:
+                cookie = self.timon.equipo.equipo_nuevo(navegador(peticion.cabeceras.get("User-Agent", "")))
+            except ErrorEquipo as error:
+                log.warning("la puerta de las webs no ha apuntado este equipo: %s", error)
+                return []
+            self.sesiones.poner_equipo(token, cookie.partition("=")[2][:LARGO_EQUIPO])
+            self._releer_puerta()
+            return [cookie]
 
     def _anotar(self, peticion: Peticion, nivel: str, texto: str) -> None:
         """A la bitácora, con quién ha sido, y al momento a las páginas abiertas."""
@@ -537,13 +582,16 @@ class Api:
         if not app or not destino or not self.sesion_valida(peticion) or (app["solo_aqui"] and not peticion.es_local):
             # La web pide la contraseña y vuelve aquí, o explica por qué no se puede abrir.
             return self.estatico("index.html")
+        # A quien no conoce, la puerta de las webs lo manda aquí: que salga ya conocido.
+        cookies = self._presentar(peticion, peticion.galleta(COOKIE))
         secreto = pases.secreto(ident) if app.get("pase") else None
         if not secreto:
-            return Respuesta(None, 303, cabeceras={"Location": destino})
+            return Respuesta(None, 303, cabeceras={"Location": destino, "Set-Cookie": cookies})
         log.info("pase para %s, pedido desde %s", ident, peticion.ip)
         pagina = PAGINA_ABRIR.format(nombre=html.escape(app["nombre"]), accion=html.escape(pases.origen(destino) + app["pase"]),
                                      pase=pases.firmar(secreto, destino))
         return Respuesta(pagina.encode(), tipo="text/html; charset=utf-8", cabeceras={
+            "Set-Cookie": cookies,
             "Content-Security-Policy": CSP_ABRIR.format(origen=pases.origen(destino)),
             # Con no-referrer el navegador mandaría «Origin: null», y hay apps que rechazan eso sin mirar el pase.
             "Referrer-Policy": "strict-origin"})
@@ -752,6 +800,79 @@ class Api:
         nivel = c.get("nivel") if c.get("nivel") in ("ok", "info", "aviso", "critico") else None
         return Respuesta({"eventos": self.timon.almacen.bitacora(antes=antes, app=c.get("app") or None, nivel=nivel,
                                                                  limite=int(c.get("limite", "60") or 60))})
+
+    # ------------------------------------------------- la puerta de las webs
+    def seguridad(self, peticion: Peticion) -> Respuesta:
+        """A quién ha parado y cómo está cada web. Va aparte de /api/estado porque cambia a cada momento."""
+        if not self.timon.con_puerta:
+            return Respuesta({"activa": False})
+        fuente = self.timon.estado.instantanea().get("puerta") or {}
+        return Respuesta({**(fuente.get("datos") or {}), "activa": True, "error": fuente.get("error"),
+                          "este": self.sesiones.equipo(peticion.galleta(COOKIE))})
+
+    def mandar_puerta(self, peticion: Peticion) -> Respuesta:
+        if not self.timon.con_puerta:
+            raise ErrorHTTP(409, "Las webs no pasan por ninguna puerta: falta «rompeolas» en timon.toml.")
+        orden, token = peticion.parametros["orden"], peticion.galleta(COOKIE)
+        if orden in BAJAN_LA_GUARDIA:
+            self._exigir_confirmada(peticion)
+        args, que = self._orden_puerta(peticion, orden)
+        if orden == "emergencia" or orden == "expulsar" and args == ["todas"]:
+            # De las de Timón solo queda la que da la orden: quien la da tiene que poder seguir.
+            self.sesiones.cerrar_todas(menos=token)
+            self._sesiones_cambiadas()
+            args += [f"--menos={w['id']}" for w in self.timon.puerta().get("webs", []) if w["mando"]][:1]
+        try:
+            falta = self.timon.equipo.mandar_puerta(orden, args)
+        finally:
+            self._releer_puerta()
+        if orden == "olvidar":
+            self.sesiones.cerrar_equipo(args[0])
+            self._sesiones_cambiadas()
+        nivel, texto = ORDENES[orden]
+        self._anotar(peticion, nivel, f"{texto.format(que)}, desde {peticion.ip}")
+        return Respuesta({"falta": falta or None})
+
+    def _orden_puerta(self, peticion: Peticion, orden: str) -> tuple[list[str], str]:
+        """Los argumentos de la orden, comprobados uno a uno, y cómo se llama aquello a lo que afecta."""
+        datos, puerta = peticion.json(), self.timon.puerta()
+        pedido = {k: v.strip() for k, v in datos.items() if isinstance(v, str)}
+        if orden in ("vetar", "perdonar"):
+            direccion = pedido.get("direccion", "")
+            if not DIRECCION.fullmatch(direccion):
+                raise ErrorHTTP(400, "Eso no es una dirección IP.")
+            return [direccion] + ([f"--dias={self._entero(datos, 'dias', 30, 3650)}"] if orden == "vetar" else []), direccion
+        if orden == "olvidar":
+            equipo = next((e for e in puerta.get("equipos", []) if e["id"] == pedido.get("equipo")), None)
+            if not equipo:
+                raise ErrorHTTP(404, "Ese equipo ya no está.")
+            if equipo["id"] == self.sesiones.equipo(peticion.galleta(COOKIE)):
+                raise ErrorHTTP(409, "Es el equipo desde el que estás. Olvídalo desde otro.")
+            return [equipo["id"]], equipo["nombre"] or "sin nombre"
+        if orden in ("emergencia", "pruebas"):
+            motivo = "".join(c for c in pedido.get("motivo", "") if c.isprintable())[:200]
+            return [f"--motivo={motivo or 'a mano'}"], ""
+        if orden == "fin":
+            return [], ""
+        if pedido.get("web") == "todas" and orden not in ("congelar", "descongelar"):
+            args, que = ["todas"], "todas las webs"
+        else:
+            web = next((w for w in puerta.get("webs", []) if w["id"] == pedido.get("web") and not w["mando"]), None)
+            if not web:
+                raise ErrorHTTP(404, "No conozco esa web.")
+            args, que = [web["id"]], web["nombre"]
+        return args + ([f"--minutos={self._entero(datos, 'minutos', 60, 7 * 24 * 60)}"] if orden == "ataque" else []), que
+
+    @staticmethod
+    def _entero(datos: dict[str, Any], clave: str, defecto: int, maximo: int) -> int:
+        valor = datos.get(clave, defecto)
+        if not isinstance(valor, int) or not 1 <= valor <= maximo or isinstance(valor, bool):
+            raise ErrorHTTP(400, f"«{clave}» tiene que ser un número entre 1 y {maximo}.")
+        return valor
+
+    def _releer_puerta(self) -> None:
+        with contextlib.suppress(ErrorEquipo):  # si no se deja leer, lo dirá la fuente cuando le toque
+            self.timon.releer_puerta()
 
     # -------------------------------------------------------- preferencias
     def preferencias(self, peticion: Peticion) -> Respuesta:

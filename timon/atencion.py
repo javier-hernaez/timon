@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
+from urllib.parse import urlsplit
 
 from .config import Config
 from .textos import fecha_corta, hace, lista_y, n
@@ -20,7 +21,7 @@ NIVELES = {"critico": 0, "aviso": 1, "info": 2}
 # Una actualización para el contenedor unos segundos antes de poner el nuevo: si vuelve en este rato, no es una caída.
 GRACIA = 60
 OLVIDO = 14 * 86400  # sin usar un worktree este tiempo, se da por olvidado
-CATEGORIAS = ["caida", "servidor", "copias", "github", "despliegue", "codigo", "pendiente", "docker", "timon"]
+CATEGORIAS = ["seguridad", "caida", "servidor", "copias", "github", "despliegue", "codigo", "pendiente", "docker", "timon"]
 
 
 @dataclass
@@ -46,6 +47,9 @@ class Contexto:
     def app_de_contenedor(self, nombre: str) -> dict[str, Any] | None:
         return next((a for a in self.apps if nombre in a.get("contenedores", [])), None)
 
+    def app_de_dominio(self, dominio: str) -> dict[str, Any] | None:
+        return next((a for a in self.apps if urlsplit(a.get("url") or "").hostname == dominio), None)
+
     def app(self, ident: str | None) -> dict[str, Any] | None:
         return next((a for a in self.apps if a["id"] == ident or a.get("centinela") == ident), None)
 
@@ -67,6 +71,128 @@ def _frases(partes: list[str | None]) -> str | None:
 def _nombre(ctx: Contexto, ident: str | None, por_defecto: str) -> str:
     app = ctx.app(ident)
     return app["nombre"] if app else por_defecto
+
+
+# --------------------------------------------------------------- seguridad
+# Lo que la puerta cuenta como suceso y Timón ya enseña de otra forma mientras dura.
+_CON_ESTADO = {"ataque", "corte", "congelar", "emergencia", "fin"}
+_SUCESOS = {
+    "intruso": "Posible intruso en {}", "entrada": "Entrada sospechosa en {}", "conocida": "Un ataque viene de una red desde la que entras tú",
+    "expulsion": "{}: sesiones cerradas por seguridad", "claves": "Ha cambiado quién puede entrar en el servidor",
+    "arranque": "Ha cambiado algo que arranca solo en el servidor",
+    "contenedor": "Un contenedor tiene permisos de más", "programas": "Han cambiado programas dentro de {}",
+    "minero": "Corría algo que no debería en el servidor", "cebo": "Alguien ha buscado claves en el servidor",
+    "ssh": "Han entrado por SSH desde fuera de casa", "sudo": "Alguien ha fallado la contraseña de administrador",
+    "simulacro": "El simulacro de ataque ha fallado",
+}
+# Lo que ya se entiende con su propio texto lo lleva de título; debajo va qué hacer.
+_QUE_HACER = {"puerto": "Si no has sido tú, en Servidor se ve qué programa es"}
+_GUARDIAS = (
+    ("vigia", "rompeolas-vigia.service", "Nadie vigila la puerta de las webs",
+     "Los bloqueos que había siguen valiendo, pero a quien ataque ahora no se le cierra."),
+    ("dentro", "rompeolas-dentro.service", "Nadie vigila el servidor por dentro",
+     "Si alguien se colara, no saltaría ningún aviso ni se cortaría nada solo."),
+)
+
+
+def _ver_seguridad(parte: str = "") -> dict[str, Any]:
+    return {"tipo": "ir", "vista": f"seguridad{parte}", "etiqueta": "Ver seguridad"}
+
+
+def _puerta(ctx: Contexto) -> list[dict[str, Any]]:
+    """Lo que cuenta la puerta de las webs: qué está cerrado, quién ha dejado de vigilar y lo que haya visto raro."""
+    datos = ctx.datos("puerta")
+    if not datos:
+        return []
+    avisos = []
+    emergencia, todas = datos["emergencia"], datos["todas"]
+    if emergencia:
+        fallos = emergencia["fallos"]
+        avisos.append(_aviso(
+            "puerta:emergencia", "critico", "seguridad", "Emergencia: todo está cerrado", desde=emergencia["desde"],
+            huella=f"{emergencia['desde']}:{len(fallos)}", detalle=_frases([
+                f"Desde {fecha_corta(emergencia['desde'], ctx.ahora)}", f"No se ha podido hacer todo: {'; '.join(fallos)}" if fallos else None,
+                "En Seguridad está lo que queda por hacer antes de volver a abrir"]), acciones=[_ver_seguridad()]))
+    elif todas["cortadas"]:
+        avisos.append(_aviso("puerta:cerradas", "aviso", "seguridad", "Todas las webs están cerradas",
+                             detalle="No contestan a nadie hasta que se abran en Seguridad.", acciones=[_ver_seguridad()]))
+    if todas["ataque"]:
+        avisos.append(_modo_ataque("todas las webs", "todas", todas["ataque"], None))
+    for web in datos["webs"]:
+        app = ctx.app_de_dominio(web["dominio"])
+        app_id = app["id"] if app else None
+        nombre = app["nombre"] if app else web["nombre"]
+        if web["cortada"] and not emergencia and not todas["cortadas"]:
+            avisos.append(_aviso(f"puerta:cerrada:{web['id']}", "aviso", "seguridad", f"{nombre} está cerrada", app=app_id,
+                                 detalle="No contesta a nadie hasta que se abra en Seguridad.", acciones=[_ver_seguridad()]))
+        if web["congelada"]:
+            avisos.append(_aviso(f"puerta:congelada:{web['id']}", "aviso", "seguridad", f"{nombre} está congelada", app=app_id,
+                                 detalle="Sus programas están parados tal como estaban, para poder mirarlos. Se ponen en marcha en Seguridad.",
+                                 acciones=[_ver_seguridad()]))
+        if web["ataque"]:
+            avisos.append(_modo_ataque(nombre, web["id"], web["ataque"], app_id))
+    # Al encender el equipo, la última señal de los guardias es de antes de apagarlo.
+    encendido = (ctx.datos("sistema") or {}).get("arranque") or 0
+    if ctx.ahora - encendido > 180:
+        for quien, unidad, titulo, detalle in _GUARDIAS:
+            if not datos["vivos"][quien]:
+                avisos.append(_aviso(
+                    f"unidad:{unidad}", "critico", "seguridad", titulo, detalle=detalle, desde=datos["latidos"][quien] or None, acciones=[
+                        {"tipo": "registros", "unidad": unidad, "usuario": True}, {"tipo": "unidad", "accion": "reiniciar", "unidad": unidad}]))
+    return avisos + _sucesos(ctx, datos)
+
+
+def _modo_ataque(nombre: str, ident: str, ataque: dict[str, Any], app: str | None) -> dict[str, Any]:
+    return _aviso(f"puerta:ataque:{ident}", "aviso", "seguridad", f"Modo ataque en {nombre}", app=app, desde=ataque["desde"],
+                  huella=str(ataque["desde"]), acciones=[_ver_seguridad()], detalle=_frases([
+                      ataque["motivo"][:1].upper() + ataque["motivo"][1:],
+                      "Hasta que pase solo entran los equipos conocidos y quien ya tenía la sesión abierta"]))
+
+
+def _sucesos(ctx: Contexto, datos: dict[str, Any]) -> list[dict[str, Any]]:
+    """Lo que ha visto por su cuenta, junto por clase y web. Lo grave se queda una semana o hasta que se marque como visto."""
+    grupos: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for s in datos["sucesos"]:
+        dura = {"grave": 7 * 86400, "aviso": 86400}.get(s["gravedad"], 0)
+        if not s["quien"] and s["clase"] not in _CON_ESTADO and ctx.ahora - s["momento"] < dura:
+            grupos.setdefault((s["clase"], s["web"]), []).append(s)
+    avisos = []
+    for (clase, ident), lista in grupos.items():
+        web = next((w for w in datos["webs"] if w["id"] == ident), None)
+        app = ctx.app_de_dominio(web["dominio"]) if web else None
+        nombre = app["nombre"] if app else web["nombre"] if web else "una app"
+        ultimo = max(lista, key=lambda s: s["id"])
+        titulo, detalle = _SUCESOS.get(clase, "La puerta de las webs ha visto algo raro").format(nombre), ultimo["texto"]
+        if clase in _QUE_HACER:
+            titulo, detalle = detalle, _QUE_HACER[clase]
+        avisos.append(_aviso(
+            f"puerta:{clase}:{ident}", "critico" if any(s["gravedad"] == "grave" for s in lista) else "aviso", "seguridad",
+            titulo, app=app["id"] if app else None,
+            detalle=_frases([detalle, f"Ha pasado {n(len(lista), 'vez', 'veces')}" if len(lista) > 1 else None]),
+            desde=ultimo["momento"], huella=str(ultimo["id"]), acciones=[_ver_seguridad("#sucesos"), {"tipo": "visto"}]))
+    return avisos
+
+
+def cerradas(ctx: Contexto) -> dict[str, str]:
+    """Las apps que no responden porque se ha querido así, y si están cerradas o congeladas."""
+    datos = ctx.datos("puerta") or {"webs": []}
+    como = {}
+    for web in datos["webs"]:
+        app = ctx.app_de_dominio(web["dominio"])
+        if app and (web["cortada"] or datos["todas"]["cortadas"] and not web["mando"]):
+            como[app["id"]] = "cerrada"
+        elif app and web["congelada"]:
+            como[app["id"]] = "congelada"
+    return como
+
+
+def _sin_lo_cerrado(ctx: Contexto, avisos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Quita las caídas de lo que se ha cerrado en Seguridad: ya hay un aviso que lo dice."""
+    a_proposito, paradas = cerradas(ctx), (ctx.datos("puerta") or {}).get("parado", [])
+    esperadas = {f"{clase}:{nombre}" for nombre in paradas for clase in ("contenedor", "unidad")}
+    if "centinela.service" in paradas:
+        esperadas.add("centinela:parado")
+    return [a for a in avisos if a["categoria"] != "caida" or a["app"] not in a_proposito and a["id"] not in esperadas]
 
 
 # ------------------------------------------------------------------ caídas
@@ -673,19 +799,22 @@ def _fuentes(ctx: Contexto) -> list[dict[str, Any]]:
     nombres = {"sistema": "el estado del servidor", "systemd": "los servicios de systemd", "git": "los repos",
                "copias": "las copias", "publicos": "los accesos públicos", "compose": "los docker-compose",
                "docker_disco": "el espacio de Docker", "puertos": "los puertos",
-               "consumo": "el consumo de los contenedores", "imagenes": "las versiones de las imágenes"}
+               "consumo": "el consumo de los contenedores", "imagenes": "las versiones de las imágenes",
+               "puerta": "la puerta de las webs"}
     for fuente, texto in nombres.items():
         error = ctx.error(fuente)
         if error:
-            avisos.append(_aviso(f"fuente:{fuente}", "aviso", "timon", f"No se pueden leer {texto}", detalle=error))
+            pueden = "puede" if texto.startswith(("el ", "la ")) else "pueden"
+            avisos.append(_aviso(f"fuente:{fuente}", "aviso", "timon", f"No se {pueden} leer {texto}", detalle=error))
     return avisos
 
 
 def calcular(ctx: Contexto) -> list[dict[str, Any]]:
     docker = _contenedores(ctx)
     centinela = _centinela(ctx, docker)
-    avisos = (centinela + docker + _systemd(ctx) + _publicos(ctx, centinela) + _servidor(ctx) + _copias(ctx)
-              + _consumo(ctx) + _imagenes(ctx)
+    # La puerta, la primera: si lo que se ha parado es uno de sus guardias, importa más lo que deja de hacer que su nombre.
+    avisos = (_puerta(ctx) + _sin_lo_cerrado(ctx, centinela + docker + _systemd(ctx) + _publicos(ctx, centinela))
+              + _servidor(ctx) + _copias(ctx) + _consumo(ctx) + _imagenes(ctx)
               + _git(ctx) + _compose(ctx) + _despliegues(ctx) + _github(ctx) + _pendientes(ctx) + _acceso(ctx) + _fuentes(ctx))
     vistos, unicos = set(), []
     for aviso in avisos:
@@ -704,6 +833,9 @@ def frase(avisos: list[dict[str, Any]], apps: list[dict[str, Any]]) -> dict[str,
     criticos = [a for a in avisos if a["nivel"] == "critico"]
     if not criticos:
         return {"titular": "Todo funciona", "detalle": None, "tono": "ok"}
+    emergencia = next((a for a in criticos if a["id"] == "puerta:emergencia"), None)
+    if emergencia:
+        return {"titular": emergencia["titulo"], "detalle": emergencia["detalle"], "tono": "critico"}
     nombres = {a["id"]: a["nombre"] for a in apps}
     caidas: dict[str, bool] = {}  # cada app con fallos y si es que no responde
     for aviso in criticos:

@@ -135,12 +135,9 @@ export function listaY(elementos) {
   return `${lista.slice(0, -1).join(", ")} ${nexo} ${lista.at(-1)}`;
 }
 
-// Qué navegador y en qué equipo, a partir del User-Agent.
-export function navegador(agente) {
-  const cual = [["Edg/", "Edge"], ["OPR/", "Opera"], ["Firefox/", "Firefox"], ["FxiOS/", "Firefox"], ["CriOS/", "Chrome"], ["Chrome/", "Chrome"], ["Safari/", "Safari"]]
-    .find(([marca]) => (agente || "").includes(marca))?.[1];
-  const donde = [["iPhone", "un iPhone"], ["iPad", "un iPad"], ["Android", "Android"], ["Windows", "Windows"], ["Mac OS", "un Mac"], ["Linux", "Linux"]]
-    .find(([marca]) => (agente || "").includes(marca))?.[1];
-  if (cual && donde) return `${cual} en ${donde}`;
-  return cual || donde || "Navegador desconocido";
+// «Países Bajos», a partir de NL. Cloudflare usa además códigos suyos, como T1 para la red Tor.
+const PAISES = new Intl.DisplayNames("es", { type: "region", fallback: "none" });
+export function pais(codigo) {
+  if (codigo === "T1") return "la red Tor";
+  try { return PAISES.of(codigo) || ""; } catch { return ""; }
 }

@@ -68,7 +68,8 @@ export function App({ id }) {
   const repo = datos.repos.find((r) => r.nombre === app.repo);
   const remoto = datos.github?.repos?.find((r) => r.slug === repo?.github);
   const lejos = fueraDeAlcance(app);
-  const estado = app.problema ? html`<${Situacion} nivel="critico">${app.problema[0].toUpperCase() + app.problema.slice(1)}<//>`
+  const estado = app.estado === "cerrada" ? html`<${Situacion} nivel="aviso">${app.problema === "cerrada" ? "Cerrada" : "Congelada"} en <${Enlace} a="/seguridad">Seguridad<//><//>`
+    : app.problema ? html`<${Situacion} nivel="critico">${app.problema[0].toUpperCase() + app.problema.slice(1)}<//>`
     : app.estado === "sin_vigilar" ? "No se vigila" : app.estado === "aviso" ? html`<${Situacion} nivel="aviso">Funciona, con avisos<//>` : "Funciona";
   const direcciones = [app.url, app.local].filter(Boolean);
   const opciones = () => [

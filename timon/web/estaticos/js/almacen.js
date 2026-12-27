@@ -82,6 +82,20 @@ export async function api(ruta, { metodo = "GET", cuerpo, señal } = {}) {
   return datos;
 }
 
+// Vuelve a pedir algo cada cierto tiempo mientras la página se vea, y en el acto si cambia `vez`.
+export function usePeriodico(ruta, segundos, vez = 0) {
+  const [datos, setDatos] = useState(null);
+  useEffect(() => {
+    if (!ruta) return undefined;
+    let vivo = true;
+    const cargar = () => api(ruta).then((d) => vivo && setDatos(d)).catch(() => {}); // si falla, se queda lo que había
+    cargar();
+    const cada = setInterval(() => { if (!document.hidden) cargar(); }, segundos * 1000);
+    return () => { vivo = false; clearInterval(cada); };
+  }, [ruta, vez]);
+  return datos;
+}
+
 // ------------------------------------------------------- avisos breves
 let siguienteTostada = 1;
 export function avisar(texto, { tono = "normal", duracion = 4200, accion } = {}) {
@@ -151,7 +165,7 @@ export async function comprobarTodo() {
 // Lo que se acaba de parar o reiniciar desde aquí: que se note no es noticia.
 const tocados = new Map();
 export const anotarTocado = (nombre) => tocados.set(nombre, Date.now());
-const recienTocado = (aviso) => aviso.acciones.some((a) => Date.now() - (tocados.get(a.contenedor || a.unidad) || 0) < 60_000);
+const recienTocado = (aviso) => [aviso.id, ...aviso.acciones.map((a) => a.contenedor || a.unidad)].some((nombre) => Date.now() - (tocados.get(nombre) || 0) < 60_000);
 
 // Aviso del navegador y mensaje breve cuando aparece algo grave nuevo.
 function avisarCambios(antes, despues) {

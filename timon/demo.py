@@ -18,6 +18,7 @@ from typing import Any
 
 from . import rutas
 from .almacen import Almacen
+from .demo_puerta import PuertaDemo
 from .equipo import Equipo
 from .fuentes import Fuente
 from .seguridad import escribir_privado
@@ -43,6 +44,7 @@ def _barras(fallo_en: int | None = None, parcial: int | None = None) -> list[dic
 # ---------------------------------------------------- lo que se hace a petición
 # Lo que han cambiado los botones de la demo, por nombre de contenedor, servicio o repo. None: eliminado.
 _TOCADO: dict[str, dict[str, Any] | None] = {}
+_PUERTA = PuertaDemo()
 
 
 def _con_cambios(cosas: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -101,7 +103,7 @@ index 91b0c4e..5a7d2f0 100644
 
 
 class EquipoDemo(Equipo):
-    """Contesta con cosas inventadas: en la demo ningún botón llega a Docker, systemd ni git."""
+    """Contesta con cosas inventadas: en la demo ningún botón llega a Docker, systemd, git ni la puerta de las webs."""
 
     def __init__(self) -> None:
         pass  # sin cliente de Docker: lo que no esté aquí debajo falla en vez de tocar el equipo
@@ -140,6 +142,15 @@ class EquipoDemo(Equipo):
 
     def traer(self, repo: Path) -> None:
         _TOCADO[repo.name] = {"ultimo_fetch": time.time()}
+
+    def leer_puerta(self) -> dict[str, Any]:
+        return _PUERTA.estado()
+
+    def mandar_puerta(self, orden: str, args: list[str]) -> str:
+        return _PUERTA.orden(orden, args)
+
+    def equipo_nuevo(self, nombre: str) -> str:
+        return _PUERTA.equipo_nuevo(nombre)
 
 
 def claude_de_mentira(carpeta: Path) -> Path:
@@ -449,6 +460,7 @@ def fuentes_demo(almacen: Almacen) -> list[Fuente]:
                                      "volumenes": {"total": 9, "bytes": 6 * 1024**3, "sin_usar": 2, "recuperable": 300 * 1024**2},
                                      "cache": {"bytes": 2 * 1024**3, "recuperable": 2 * 1024**3}}),
         _Fija("systemd", 30, _systemd),
+        _Fija("puerta", 20, _PUERTA.estado),
         _Fija("git", 45, _git),
         _Fija("github", 600, _github),
         _Fija("sistema", 10, _sistema),

@@ -42,6 +42,7 @@ github = true                 # PR y CI con la orden gh (necesita gh auth login)
 # discos = ["/"]
 # interfaz_red = "eth0"        # por defecto, la que sale a internet
 # docker = "/var/run/docker.sock"
+# rompeolas = "~/rompeolas"    # carpeta de la puerta de tus webs: enseña a quién ha parado y la maneja
 
 [avisos]
 disco = 85                    # % de disco ocupado para avisar
@@ -138,6 +139,7 @@ class Config:
     clave_centinela: Path | None = None
     copias: Path | None = None
     docker: str = "/var/run/docker.sock"
+    rompeolas: Path | None = None
     unidades_sistema: list[str] = field(default_factory=list)
     unidades_usuario: list[str] = field(default_factory=list)
     avisos_unidades: dict[str, str] = field(default_factory=dict)
@@ -251,6 +253,7 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
         config.clave_centinela = config.centinela_db.parent / "clave"
     config.copias = rutas.expandir(general.get("copias", "~/.local/share/copias"))
     config.docker = _texto(general.get("docker"), "docker") or "/var/run/docker.sock"
+    config.rompeolas = rutas.expandir(_texto(general.get("rompeolas"), "rompeolas"))
     config.unidades_sistema = _lista(general.get("unidades_sistema"), "unidades_sistema")
     config.unidades_usuario = _lista(general.get("unidades"), "unidades")
     config.interfaz_red = _texto(general.get("interfaz_red"), "interfaz_red")
