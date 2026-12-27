@@ -6,6 +6,7 @@ Usa las fuentes de la demo, así que no toca Docker, git ni systemd.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import io
 import json
@@ -114,6 +115,16 @@ class Web(unittest.TestCase):
         # Si no se sabe dónde acaba, se contesta y se cuelga.
         for cabeceras in ("Transfer-Encoding: chunked\r\n", f"Content-Length: 5\r\nContent-Length: {len(colada)}\r\n", "Content-Length: 1_0\r\n", "Content-Length: +5\r\n"):
             self.assertEqual(self._en_crudo(f"POST /salud HTTP/1.1\r\n{host}{cabeceras}\r\n{colada}", ultima), [b"400"], cabeceras)
+
+    def test_un_cuerpo_con_cuentagotas_no_retiene_la_conexion(self) -> None:
+        with mock.patch("timon.web.servidor.TIEMPO_CUERPO", 0.3), socket.create_connection(("127.0.0.1", self.puerto), 5) as conexion:
+            conexion.sendall(f"POST /api/entrar HTTP/1.1\r\nHost: 127.0.0.1:{self.puerto}\r\nContent-Length: 50\r\n\r\n".encode())
+            with contextlib.suppress(OSError):  # puede haber cerrado ya
+                for _ in range(8):
+                    conexion.sendall(b"{")
+                    time.sleep(0.1)
+            with contextlib.suppress(ConnectionError):
+                self.assertEqual(conexion.recv(100), b"")
 
     def test_salud_avisa_si_el_panel_se_para(self) -> None:
         def salud() -> tuple[int, dict]:

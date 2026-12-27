@@ -80,6 +80,7 @@ MAX_CUERPO = 64 * 1024
 MAX_SSE = 40
 MAX_CONEXIONES = 120
 TIEMPO_PETICION = 30
+TIEMPO_CUERPO = 10.0
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
     "connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
@@ -1068,11 +1069,28 @@ class Manejador(BaseHTTPRequestHandler):
             return self._cortar(400, "No se sabe cuánto ocupa la petición.")
         if int(largos[0]) > MAX_CUERPO:
             return self._cortar(413, "La petición es demasiado grande.")
-        self.cuerpo = self.rfile.read(int(largos[0]))
-        if len(self.cuerpo) < int(largos[0]):  # se ha ido a medias
+        cuerpo = self._leer_cuerpo(int(largos[0]))
+        if cuerpo is None:  # se ha ido a medias o lo manda con cuentagotas
             self.close_connection = True
             return False
+        self.cuerpo = cuerpo
         return True
+
+    def _leer_cuerpo(self, largo: int) -> bytes | None:
+        """El plazo es para el cuerpo entero: el de la conexión vuelve a empezar con cada byte que llega."""
+        limite = time.monotonic() + TIEMPO_CUERPO
+        cuerpo = b""
+        try:
+            while len(cuerpo) < largo:
+                self.connection.settimeout(max(0.01, limite - time.monotonic()))
+                trozo = self.rfile.read1(largo - len(cuerpo))
+                if not trozo or time.monotonic() > limite:
+                    return None
+                cuerpo += trozo
+        except TimeoutError:
+            return None
+        self.connection.settimeout(self.timeout)
+        return cuerpo
 
     def _cortar(self, estado: int, mensaje: str) -> bool:
         self.responder(Respuesta({"error": mensaje}, estado, cabeceras={"Connection": "close"}))
