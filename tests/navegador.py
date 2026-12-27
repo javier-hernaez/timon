@@ -41,6 +41,16 @@ SIN_NOMBRE = """() => [...document.querySelectorAll("a, button, input:not([hidde
 SALTOS = """window.saltos = 0; new PerformanceObserver((lista) => {
   for (const salto of lista.getEntries()) if (!salto.hadRecentInput) window.saltos += salto.value;
 }).observe({ type: "layout-shift", buffered: true })"""
+# Las medidas y las gráficas tardan más de lo que la página las esperaba antes.
+CON_RETRASO = """const pedir = window.fetch;
+window.fetch = async (...que) => {
+  const respuesta = await pedir(...que);
+  if (/\\/api\\/(metricas|consumo)/.test(que[0])) await new Promise((listo) => setTimeout(listo, 900));
+  return respuesta;
+}"""
+# A qué altura de la página está cada cosa que se puede pulsar. Las boyas no cuentan: van con el nivel del agua.
+ALTURAS = """() => Object.fromEntries([...document.querySelectorAll("#contenido :is(a, button, input, summary)")].filter((e) => e.checkVisibility() && !e.closest(".agua"))
+  .map((e, i) => [`${i} ${(e.ariaLabel || e.innerText || "").trim().slice(0, 40)}`, Math.round(e.getBoundingClientRect().top + scrollY)]))"""
 # Animaciones de entrada que no han llegado a empezar: en WebKit dejaban invisible lo que se acababa de abrir.
 COLGADAS = """() => document.getAnimations().filter((a) => a.pending && a.effect.target.closest("dialog, .menu, .tostadas")).map((a) => a.animationName)"""
 
@@ -321,6 +331,20 @@ class Navegador:
                 self.ir(ruta)
                 pagina.wait_for_timeout(700)
                 self.assertLess(pagina.evaluate("window.saltos"), 0.05)
+
+    def test_nada_se_mueve_con_la_red_lenta(self) -> None:
+        """Si las medidas y las gráficas llegan tarde, lo que se puede pulsar no cambia de sitio bajo el dedo."""
+        pagina = self.abrir_navegador()
+        pagina.add_init_script(CON_RETRASO)
+        for ruta in ("/", "/apps/tienda", "/servidor", "/servidor/contenedores", "/servidor/servicios", "/servidor/red"):
+            with self.subTest(ruta):
+                self.ir(ruta)
+                antes = pagina.evaluate(ALTURAS)
+                self.assertTrue(antes)
+                pagina.wait_for_timeout(1200)
+                movido = {que: altura - antes[que] for que, altura in pagina.evaluate(ALTURAS).items()
+                          if que in antes and abs(altura - antes[que]) > 1}
+                self.assertEqual(movido, {})
 
     def test_cambiar_de_pagina(self) -> None:
         """Al ir a otra se empieza por arriba y con el foco en su título; «atrás» vuelve."""

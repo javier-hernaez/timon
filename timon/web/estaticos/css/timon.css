@@ -223,7 +223,8 @@ section + section, .grupo + .grupo { margin-top: 44px; }
 .fila__gasto:empty { display: none; }
 .fila__gasto .nota + .nota, .fila__gasto .numeros + .nota { margin-left: 9px; }
 .fila__gasto .medidor { margin: 6px 0 4px; }
-.fila--con-icono .fila__gasto { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 20px; align-items: center; }
+/* La altura de la gráfica se guarda desde el principio: llega después, y la lista no debe moverse. */
+.fila--con-icono .fila__gasto { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 20px; align-items: center; min-height: 34px; }
 .fila--con-icono .grafica--mini { margin: 0; }
 
 .fila--app, .fila--repo { grid-template-columns: auto minmax(0, 1fr) auto; }

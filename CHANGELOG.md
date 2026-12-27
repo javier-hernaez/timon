@@ -1,5 +1,10 @@
 # Cambios
 
+## 2.4.2 (27-12-2026)
+
+- En el móvil y con la red lenta, la lista de contenedores y las demás páginas del servidor ya no saltan al llegar las
+  medidas: la pulsación se perdía o caía en otro botón.
+
 ## 2.4.1 (27-12-2026)
 
 - Si falta el cortafuegos de Rompeolas, sale en Pendientes con la orden para ponerlo, y en Seguridad se ve si está puesto.

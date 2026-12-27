@@ -45,8 +45,9 @@ async function alEntrar() {
   const medidas = cargarMetricas().catch(() => {});
   cargarClaude().catch(() => {});
   await cargarEstado();
-  // Se pinta todo de una vez: si el orden de las apps o las medidas llegan después, la página se recoloca delante de quien la mira.
-  await Promise.race([Promise.all([preferencias, medidas]), espera(400)]);
+  // Se pinta todo de una vez: si el orden de las apps o las medidas llegan después, la página se recoloca bajo el dedo de
+  // quien va a pulsar algo, y la pulsación se pierde o cae en otro sitio. Se piden a la vez, así que casi nunca hay que esperar.
+  await Promise.race([Promise.all([preferencias, medidas]), espera(2000)]);
   cambiar({ listo: true });
   conectar();
 }
