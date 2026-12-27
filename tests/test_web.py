@@ -10,6 +10,7 @@ import http.client
 import io
 import json
 import os
+import re
 import socket
 import struct
 import tempfile
@@ -91,6 +92,28 @@ class Web(unittest.TestCase):
             conexion.close()
             time.sleep(0.3)
         self.assertEqual(salida.getvalue(), "")
+
+    def _en_crudo(self, *peticiones: str) -> list[bytes]:
+        """Manda todo seguido por una sola conexión y devuelve el código de cada respuesta que llega."""
+        with socket.create_connection(("127.0.0.1", self.puerto), 5) as conexion:
+            conexion.sendall("".join(peticiones).encode())
+            recibido = b""
+            while trozo := conexion.recv(65536):
+                recibido += trozo
+        return re.findall(rb"HTTP/1\.1 (\d{3})", recibido)
+
+    def test_una_peticion_no_esconde_otra(self) -> None:
+        # Por la conexión del túnel llegan las de todo el mundo, una detrás de otra: lo que sobre de una no puede tomarse por la siguiente.
+        host = f"Host: 127.0.0.1:{self.puerto}\r\n"
+        colada = f"GET /salud HTTP/1.1\r\n{host}\r\n"
+        ultima = f"GET /no-existe.js HTTP/1.1\r\n{host}Connection: close\r\n\r\n"
+        self.assertEqual(self._en_crudo(ultima), [b"200"])
+        for primera, codigo in (("POST /api/nada", b"403"), ("POST /salud", b"403"), ("GET /salud", b"200"), ("HEAD /salud", b"200"), ("DELETE /api/llaves/x", b"403")):
+            peticion = f"{primera} HTTP/1.1\r\n{host}Content-Length: {len(colada)}\r\n\r\n{colada}"
+            self.assertEqual(self._en_crudo(peticion, ultima), [codigo, b"200"], primera)
+        # Si no se sabe dónde acaba, se contesta y se cuelga.
+        for cabeceras in ("Transfer-Encoding: chunked\r\n", f"Content-Length: 5\r\nContent-Length: {len(colada)}\r\n", "Content-Length: 1_0\r\n", "Content-Length: +5\r\n"):
+            self.assertEqual(self._en_crudo(f"POST /salud HTTP/1.1\r\n{host}{cabeceras}\r\n{colada}", ultima), [b"400"], cabeceras)
 
     def test_salud_avisa_si_el_panel_se_para(self) -> None:
         def salud() -> tuple[int, dict]:

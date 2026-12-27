@@ -159,19 +159,7 @@ class Peticion:
     def json(self) -> dict[str, Any]:
         if self._cuerpo is None:
             try:
-                largo = int(self.cabeceras.get("Content-Length") or 0)
-            except ValueError:
-                largo = -1
-            if largo < 0:
-                # Sin saber cuánto ocupa el cuerpo no se puede seguir leyendo de esta conexión.
-                self.manejador.close_connection = True
-                raise ErrorHTTP(400, "Content-Length no válido.")
-            if largo > MAX_CUERPO:
-                self.manejador.close_connection = True  # el cuerpo se queda sin leer
-                raise ErrorHTTP(413, "La petición es demasiado grande.")
-            crudo = self.manejador.rfile.read(largo) if largo else b""
-            try:
-                self._cuerpo = json.loads(crudo or b"{}")
+                self._cuerpo = json.loads(self.manejador.cuerpo or b"{}")
             except ValueError as error:
                 raise ErrorHTTP(400, "El cuerpo no es JSON válido.") from error
             if not isinstance(self._cuerpo, dict):
@@ -943,10 +931,31 @@ class Manejador(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = TIEMPO_PETICION  # sin esto, una conexión que no manda nada ocupa un hilo para siempre
+    cuerpo = b""
     api: Api
 
     def log_message(self, formato: str, *args: Any) -> None:
         log.debug("%s %s", self.address_string(), formato % args)
+
+    def parse_request(self) -> bool:
+        """Además de lo de siempre, lee el cuerpo entero antes de hacer nada. Lo que quedara sin leer se tomaría por otra petición, y por
+        la misma conexión del túnel llegan las de todo el mundo: con eso, cualquiera colaría las suyas entre las de otro."""
+        if not super().parse_request():
+            return False
+        largos = self.headers.get_all("Content-Length") or ["0"]
+        if "Transfer-Encoding" in self.headers or len(largos) > 1 or not re.fullmatch(r"[0-9]{1,15}", largos[0]):
+            return self._cortar(400, "No se sabe cuánto ocupa la petición.")
+        if int(largos[0]) > MAX_CUERPO:
+            return self._cortar(413, "La petición es demasiado grande.")
+        self.cuerpo = self.rfile.read(int(largos[0]))
+        if len(self.cuerpo) < int(largos[0]):  # se ha ido a medias
+            self.close_connection = True
+            return False
+        return True
+
+    def _cortar(self, estado: int, mensaje: str) -> bool:
+        self.responder(Respuesta({"error": mensaje}, estado, cabeceras={"Connection": "close"}))
+        return False
 
     def responder(self, respuesta: Respuesta, cabeza: bool = False) -> None:
         cuerpo = respuesta.cuerpo
