@@ -328,13 +328,14 @@ function Equipos({ d: { equipos, este }, mandar, ocupada }) {
   </section>`;
 }
 
-function Vigilancia({ d: { vivos, latidos, simulacro } }) {
+function Vigilancia({ d: { vivos, latidos, cortafuegos, simulacro } }) {
   const puesto = (quien, unidad) => (vivos[quien] ? html`Última ronda <${Tiempo} ts=${latidos[quien]} />`
     : html`<${Situacion} nivel="critico">Nadie vigila${latidos[quien] ? ` desde ${fecha(latidos[quien])}` : ""}<//> <button type="button" class="ver-mas" onClick=${() => accionUnidad(unidad, "reiniciar")}>Reiniciar</button>`);
   return html`<section id="vigilancia"><h2>Quién vigila</h2>
     <dl class="datos">
       <dt>La puerta</dt><dd>${puesto("vigia", "rompeolas-vigia.service")}</dd>
       <dt>El servidor por dentro</dt><dd>${puesto("dentro", "rompeolas-dentro.service")}</dd>
+      ${cortafuegos !== undefined && html`<dt>Cortafuegos</dt><dd>${cortafuegos ? "Puesto" : html`<${Situacion} nivel="aviso">Sin poner<//>`}</dd>`}
       <dt>Prueba diaria</dt><dd>${!simulacro ? "Todavía ninguna" : simulacro.falla ? html`<${Situacion} nivel="critico">Falló ${fecha(simulacro.momento)}: ${simulacro.falla}<//>` : html`Bien, <${Tiempo} ts=${simulacro.momento} />`}</dd>
     </dl>
     <p class="nota">Cada día alguien de mentira pisa una trampa, para saber que la puerta le cierra.</p>

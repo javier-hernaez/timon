@@ -90,7 +90,7 @@ class PuertaDemo:
         dia = {web: {c: sum(h[c] for h in horas if h["web"] == web and h["hora"] > ahora - DIA) for c in ("pasan", "conocidos", "paradas", "fallos")} for web in WEBS}
         return {
             "version": "1.0.0", "momento": ahora, "dominio": "ejemplo.com", "vivos": {"vigia": True, "dentro": True},
-            "latidos": {"vigia": ahora - 3, "dentro": ahora - 9}, "emergencia": self.emergencia, "parado": [],
+            "latidos": {"vigia": ahora - 3, "dentro": ahora - 9}, "cortafuegos": True, "emergencia": self.emergencia, "parado": [],
             "todas": {"ataque": self.ataques.get("todas"), "cortadas": "todas" in self.cortadas},
             "webs": [{"id": web, "nombre": nombre, "dominio": f"{web}.ejemplo.com", "politica": "conocidos" if web == "cuentas" else "abierta", "mando": web == "timon",
                       "tras_la_puerta": web not in SIN_PUERTA, "expulsa": web not in SIN_SESIONES, "cortada": web in self.cortadas, "congelada": web in self.congeladas,

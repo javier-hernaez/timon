@@ -83,6 +83,7 @@ _SUCESOS = {
     "contenedor": "Un contenedor tiene permisos de más", "programas": "Han cambiado programas dentro de {}",
     "minero": "Corría algo que no debería en el servidor", "cebo": "Alguien ha buscado claves en el servidor",
     "ssh": "Han entrado por SSH desde fuera de casa", "sudo": "Alguien ha fallado la contraseña de administrador",
+    "cortado": "El cortafuegos ha parado a un contenedor",
     "simulacro": "La puerta no ha parado el ataque de prueba de cada día", "maniobras": "El simulacro de ataque ha fallado",
     "revision": "La revisión de la semana ha encontrado algo",
 }
@@ -141,6 +142,12 @@ def _puerta(ctx: Contexto) -> list[dict[str, Any]]:
                 avisos.append(_aviso(
                     f"unidad:{unidad}", "critico", "seguridad", titulo, detalle=detalle, desde=datos["latidos"][quien] or None, acciones=[
                         {"tipo": "registros", "unidad": unidad, "usuario": True}, {"tipo": "unidad", "accion": "reiniciar", "unidad": unidad}]))
+    if datos.get("cortafuegos") is False:
+        avisos.append(_aviso(
+            "puerta:cortafuegos", "aviso", "seguridad", "El servidor no tiene cortafuegos",
+            detalle="Quien tomara una app podría llegar al resto del servidor y a los demás aparatos de casa. Se pone con una orden en la "
+                    "terminal; si no la confirmas, a los cinco minutos se deshace sola.",
+            acciones=[{"tipo": "copiar", "texto": f"sudo {ctx.config.rompeolas}/deploy/servidor.sh --aplicar", "etiqueta": "Copiar orden"}]))
     return avisos + _sucesos(ctx, datos)
 
 

@@ -1,5 +1,10 @@
 # Cambios
 
+## 2.4.1 (27-12-2026)
+
+- Si falta el cortafuegos de Rompeolas, sale en Pendientes con la orden para ponerlo, y en Seguridad se ve si está puesto.
+- Lo que para el cortafuegos se avisa con su propio título.
+
 ## 2.4.0 (27-12-2026)
 
 - Seguridad dice qué contenedores llevan dentro fallos ya publicados que tienen arreglo, cuántos y desde cuándo. Rompeolas

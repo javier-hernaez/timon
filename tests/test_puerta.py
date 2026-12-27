@@ -93,6 +93,13 @@ class Avisos(unittest.TestCase):
     def test_con_la_puerta_en_calma_no_hay_nada_que_mirar(self) -> None:
         self.assertEqual(self.avisos(), {})
 
+    def test_sin_cortafuegos_se_dice_como_ponerlo(self) -> None:
+        ctx = self.contexto({**self.puerta.estado(), "cortafuegos": False})
+        ctx.config.rompeolas = Path("/srv/rompeolas")
+        [aviso] = atencion.calcular(ctx)
+        self.assertEqual((aviso["nivel"], aviso["titulo"]), ("aviso", "El servidor no tiene cortafuegos"))
+        self.assertEqual(aviso["acciones"][0]["texto"], "sudo /srv/rompeolas/deploy/servidor.sh --aplicar")
+
     def test_lo_que_se_cierra_no_se_cuenta_como_caido(self) -> None:
         self.puerta.orden("cortar", ["tienda"])
         avisos = self.avisos(**self.caidas("tienda", "fotos"))
