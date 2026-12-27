@@ -43,6 +43,18 @@ def fichero_clave_claude() -> Path:
     return carpeta_datos() / "clave-claude"
 
 
+def fichero_secreto() -> Path:
+    return carpeta_datos() / "secreto"
+
+
+def carpeta_iconos() -> Path:
+    return carpeta_datos() / "iconos"
+
+
+def carpeta_pases() -> Path:
+    return carpeta_config() / "pases"
+
+
 def preparar() -> None:
     """Crea las carpetas con permisos solo para el usuario."""
     for carpeta in (carpeta_config(), carpeta_datos()):

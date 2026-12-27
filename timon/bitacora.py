@@ -38,71 +38,178 @@ def _comparar_centinela(antes: dict[str, Any], ahora: dict[str, Any], r: Resolut
     return eventos
 
 
+# Actualizar un contenedor es pararlo, quitarlo y crear otro con su nombre: lo que vuelve antes de esto no es una caída.
+GRACIA = 60
+# Uno que se reinicia sin parar se anota una vez, y no otra hasta que aguante este rato en pie.
+ESTABLE = 600
+
+# Qué se cuenta de los contenedores: nivel, tipo, texto si es uno y si son varios.
+_CONTENEDORES: dict[str, tuple[str, str, str, str]] = {
+    "creado": ("info", "contenedor", "Se ha creado {}", "Se han creado {}"),
+    "eliminado": ("info", "contenedor", "Se ha eliminado {}", "Se han eliminado {}"),
+    "actualizado": ("ok", "despliegue", "{} se ha actualizado", "{} se han actualizado"),
+    "recreado": ("info", "contenedor", "{} se ha vuelto a crear", "{} se han vuelto a crear"),
+    "reiniciado": ("aviso", "contenedor", "{} se ha reiniciado", "{} se han reiniciado"),
+    "terminado": ("info", "contenedor", "{} ha terminado", "{} han terminado"),
+    "parado": ("critico", "contenedor", "{} se ha parado", "{} se han parado"),
+    "bucle": ("critico", "contenedor", "{} se reinicia sin parar", "{} se reinician sin parar"),
+    "vuelve": ("ok", "contenedor", "{} vuelve a estar en marcha", "{} vuelven a estar en marcha"),
+    "enfermo": ("critico", "contenedor", "{} no pasa su comprobación de salud", "{} no pasan su comprobación de salud"),
+    "sano": ("ok", "contenedor", "{} vuelve a estar sano", "{} vuelven a estar sanos"),
+}
+
+
 def _docker(datos: dict[str, Any]) -> dict[str, Any]:
-    return {c["nombre"]: {"estado": c["estado"], "salud": c["salud"], "iniciado": c["iniciado"],
+    return {c["nombre"]: {"id": c["id"], "estado": c["estado"], "salud": c["salud"], "iniciado": c["iniciado"],
                           "imagen": c["imagen_id"], "revision": c["revision"], "codigo": c["codigo_salida"],
-                          "proyecto": c["proyecto"]}
+                          "proyecto": c["proyecto"], "fijo": c["politica"] in ("always", "unless-stopped"),
+                          "suelto": not c["proyecto"] and c["politica"] == "no"}
             for c in datos["contenedores"] if not c.get("una_vez")}
 
 
+def _seguir(previo: dict[str, Any], actual: dict[str, Any], ahora: float) -> list[tuple[str, float]]:
+    """Lo que se puede dar por hecho de un contenedor desde la lectura anterior, con su hora.
+
+    Lo que todavía puede quedar en nada se apunta en su resumen y se decide más adelante: `nuevo` y `espera` son desde
+    cuándo; `era`, cómo estaba antes de pararse; `caido`, que ya se ha contado que no funciona.
+    """
+    en_pie, falta = actual["estado"] in ("running", "paused"), actual["estado"] == "falta"
+    estaba_en_pie = previo["estado"] in ("running", "paused")
+    caido = previo.get("caido", False)
+    if "reiniciado" in previo:
+        actual["reiniciado"] = previo["reiniciado"]
+
+    if "nuevo" in previo:
+        if falta or ahora - previo["nuevo"] < GRACIA:
+            actual["nuevo"] = previo["nuevo"]
+            return []
+        if en_pie or not actual["codigo"]:
+            return [("creado", previo["nuevo"])]
+        actual["caido"] = True
+        return [("creado", previo["nuevo"]), ("bucle" if actual["estado"] == "restarting" else "parado", ahora)]
+
+    if en_pie:
+        if caido:  # hasta que no aguanta un rato no se da por arreglado
+            if ahora - (actual["iniciado"] or ahora) < GRACIA:
+                actual["caido"] = True
+                return []
+            return [("vuelve", actual["iniciado"])]
+        if not estaba_en_pie and not previo.get("era"):  # estaba parado de antes y lo han arrancado
+            return [("vuelve", actual["iniciado"] or ahora)]
+        era = previo.get("era") or previo
+        if actual["imagen"] != era["imagen"]:
+            return [("actualizado", actual["iniciado"] or ahora)]
+        if era.get("id") and actual["id"] != era["id"]:
+            return [("recreado", actual["iniciado"] or ahora)]
+        if actual["iniciado"] != era["iniciado"]:
+            anterior, actual["reiniciado"] = previo.get("reiniciado", 0), ahora
+            return [("reiniciado", actual["iniciado"] or ahora)] if ahora - anterior > ESTABLE else []
+        salud_previa = previo["salud"] if estaba_en_pie else None
+        if actual["salud"] == "unhealthy" and salud_previa != "unhealthy":
+            return [("enfermo", ahora)]
+        return [("sano", ahora)] if actual["salud"] == "healthy" and salud_previa == "unhealthy" else []
+
+    espera, era = previo.get("espera"), previo.get("era")
+    if espera is None and (estaba_en_pie or (falta and previo["estado"] != "falta")):
+        espera, era = ahora, {k: previo.get(k) for k in ("id", "imagen", "iniciado")}
+    if espera is not None and ahora - espera < GRACIA:
+        actual.update({"espera": espera, "era": era, "caido": caido})
+        return []
+    actual["caido"] = caido or espera is not None
+    if espera is None or (caido and not falta):
+        return []
+    if falta:
+        return [("eliminado", espera)]
+    if actual["estado"] == "restarting":
+        return [("bucle", espera)]
+    return [("parado" if actual["fijo"] or actual["codigo"] else "terminado", espera)]
+
+
 def _comparar_docker(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutores) -> list[Evento]:
-    app_de = r["contenedor"]
-    eventos = []
-    for nombre, actual in ahora.items():
-        previo = antes.get(nombre)
-        app = app_de(nombre)
-        if not previo:
-            if actual["proyecto"]:
-                eventos.append({"nivel": "info", "tipo": "contenedor", "app": app, "texto": f"Se ha creado {nombre}"})
-            continue
-        if actual["imagen"] != previo["imagen"]:
-            version = f" ({actual['revision'][:7]})" if actual.get("revision") else ""
-            eventos.append({"nivel": "ok", "tipo": "despliegue", "app": app,
-                            "texto": f"{nombre} se ha actualizado a una imagen nueva{version}",
-                            "detalle": {"revision": actual.get("revision"), "anterior": previo.get("revision")}})
-        elif previo["estado"] == "running" and actual["estado"] != "running":
-            # Un contenedor suelto (pruebas, órdenes a mano) que termina no es una caída.
-            eventos.append({"nivel": "critico" if actual["proyecto"] else "info", "tipo": "contenedor", "app": app,
-                            "texto": f"{nombre} se ha parado" + (f" (código {actual['codigo']})" if actual["codigo"] else "")})
-        elif previo["estado"] != "running" and actual["estado"] == "running":
-            eventos.append({"nivel": "ok", "tipo": "contenedor", "app": app, "texto": f"{nombre} vuelve a estar en marcha"})
-        elif actual["estado"] == "running" and actual["iniciado"] != previo["iniciado"]:
-            eventos.append({"nivel": "aviso", "tipo": "contenedor", "app": app, "texto": f"{nombre} se ha reiniciado"})
-        if actual["salud"] == "unhealthy" and previo["salud"] != "unhealthy":
-            eventos.append({"nivel": "critico", "tipo": "contenedor", "app": app,
-                            "texto": f"{nombre} no pasa su comprobación de salud"})
-        elif previo["salud"] == "unhealthy" and actual["salud"] == "healthy":
-            eventos.append({"nivel": "ok", "tipo": "contenedor", "app": app, "texto": f"{nombre} vuelve a estar sano"})
+    """Cuenta lo que ha pasado, no cada paso: de una actualización sale una línea, no parar, quitar y crear.
+
+    Los contenedores sueltos que no son de ninguna app (pruebas, órdenes a mano) no se anotan, ni tampoco lo que aparece y
+    desaparece en un minuto. Los de un mismo proyecto se cuentan juntos cuando ya no queda ninguno a medias.
+    """
+    momento = time.time()
     for nombre, previo in antes.items():
-        if nombre not in ahora and previo.get("proyecto"):
-            eventos.append({"nivel": "info", "tipo": "contenedor", "app": app_de(nombre), "texto": f"Se ha eliminado {nombre}"})
-    return eventos
+        if nombre not in ahora and not previo.get("suelto", not previo["proyecto"]):
+            ahora[nombre] = {**{k: previo.get(k) for k in ("id", "salud", "iniciado", "imagen", "revision", "codigo", "proyecto")},
+                             "fijo": previo.get("fijo", True), "suelto": False, "estado": "falta"}
+    juntos: dict[str, dict[str, list[tuple[str, float]]]] = {}  # qué ha pasado -> proyecto -> contenedores y cuándo
+    for nombre, actual in list(ahora.items()):
+        previo = antes.get(nombre)
+        if actual["suelto"] and not r["contenedor"](nombre):
+            continue
+        if not previo:
+            actual["nuevo"] = momento
+            continue
+        actual["hechos"] = [*previo.get("hechos", []), *_seguir(previo, actual, momento)]
+        if actual["estado"] == "falta" and "nuevo" in actual:
+            del ahora[nombre]
+    a_medias = {c["proyecto"] for c in ahora.values() if "nuevo" in c or "espera" in c}
+    for nombre, actual in list(ahora.items()):
+        if actual["proyecto"] and actual["proyecto"] in a_medias:
+            continue
+        for que, cuando in actual.pop("hechos", []):
+            juntos.setdefault(que, {}).setdefault(actual["proyecto"] or nombre, []).append((nombre, cuando))
+            if que == "eliminado":
+                ahora.pop(nombre, None)
+    eventos = []
+    for que, proyectos in juntos.items():
+        grupos = list(proyectos.items()) if len(proyectos) < 3 else [(None, [c for lista in proyectos.values() for c in lista])]
+        for proyecto, lista in grupos:
+            eventos.append(_evento_contenedores(que, proyecto, lista, antes, ahora, r))
+    return sorted(eventos, key=lambda e: e["ts"])
+
+
+def _evento_contenedores(que: str, proyecto: str | None, lista: list[tuple[str, float]], antes: dict[str, Any],
+                         ahora: dict[str, Any], r: Resolutores) -> Evento:
+    nivel, tipo, uno, varios = _CONTENEDORES[que]
+    nombres = sorted(nombre for nombre, _ in lista)
+    de = {nombre: ahora.get(nombre) or antes[nombre] for nombre in nombres}
+    app = (r["contenedor"](nombres[0]) or r["proyecto"](proyecto)) if proyecto else None
+    texto = (uno if len(nombres) == 1 else varios).format(
+        lista_y(nombres) if len(nombres) <= 4 else n(len(nombres), "contenedor", "contenedores"))
+    detalle: dict[str, Any] = {"contenedores": nombres} if len(nombres) > 4 else {}
+    revisiones = {c["revision"] for c in de.values()}
+    if que == "actualizado" and len(revisiones) == 1 and (revision := revisiones.pop()):
+        texto += f" ({revision[:7]})"
+        detalle |= {"revision": revision, "anterior": (antes.get(nombres[0]) or {}).get("revision")}
+    if que == "parado" and len(nombres) == 1 and de[nombres[0]]["codigo"]:
+        texto += f" (código {de[nombres[0]]['codigo']})"
+    return {"nivel": nivel, "tipo": tipo, "app": app, "texto": texto, "detalle": detalle or None,
+            "ts": max(cuando for _, cuando in lista)}
 
 
 def _systemd(datos: dict[str, Any]) -> dict[str, Any]:
-    return {f"{'u' if u['usuario'] else 's'}:{u['nombre']}": {"activo": u["activo"], "ultima": u.get("ultima"),
-                                                             "resultado": u.get("ultimo_resultado"), "usuario": u["usuario"]}
-            for u in datos["unidades"]}
+    return {f"{'u' if u['usuario'] else 's'}:{u['nombre']}": {
+        "activo": u["activo"], "ultima": u.get("ultima"), "resultado": u.get("ultimo_resultado"), "usuario": u["usuario"],
+        "lanza": u.get("activa"), "propia": u.get("propia", True)} for u in datos["unidades"]}
 
 
 def _comparar_systemd(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutores) -> list[Evento]:
     app_de = r["unidad"]
     eventos = []
     for clave, actual in ahora.items():
-        previo = antes.get(clave)
+        previo = antes.get(clave) or {}
         nombre = clave[2:]
-        if not previo:
+        # Las que no se vigilan solo aparecen aquí cuando fallan.
+        if not previo and actual["activo"] != "failed":
             continue
         app = app_de(nombre)
-        if actual["activo"] == "failed" and previo["activo"] != "failed":
-            eventos.append({"nivel": "critico", "tipo": "servicio", "app": app, "texto": f"{nombre} ha fallado"})
-        elif previo["activo"] == "failed" and actual["activo"] == "active":
+        if actual["activo"] == "failed" and previo.get("activo") != "failed":
+            eventos.append({"nivel": "critico" if app or actual["propia"] else "aviso", "tipo": "servicio", "app": app,
+                            "texto": f"{nombre} ha fallado"})
+        elif previo.get("activo") == "failed" and actual["activo"] == "active":
             eventos.append({"nivel": "ok", "tipo": "servicio", "app": app, "texto": f"{nombre} vuelve a funcionar"})
-        elif (actual["usuario"] and nombre.endswith(".service") and previo["activo"] == "active"
+        elif (actual["usuario"] and nombre.endswith(".service") and previo.get("activo") == "active"
               and actual["activo"] == "inactive"):
             eventos.append({"nivel": "aviso", "tipo": "servicio", "app": app, "texto": f"{nombre} se ha parado"})
         if nombre.endswith(".timer") and actual["usuario"] and actual.get("ultima") and actual["ultima"] != previo.get("ultima"):
-            if actual.get("resultado") not in (None, "success"):
+            # Si el servicio que lanza está fallado, eso ya se cuenta por su lado.
+            servicio = ahora.get(f"{clave[:2]}{actual['lanza']}") or {}
+            if actual.get("resultado") not in (None, "success") and servicio.get("activo") != "failed":
                 eventos.append({"nivel": "critico", "tipo": "tarea", "app": app,
                                 "texto": f"La tarea {nombre} se ejecutó y falló"})
     return eventos

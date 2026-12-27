@@ -62,6 +62,9 @@ def sin_tildes(texto: str) -> str:
     return "".join(c for c in normal if not unicodedata.combining(c))
 
 
+FIJO = "\u00a0"  # entre un número y su unidad no se corta la línea
+
+
 def plural(n: int, singular: str, plural_: str | None = None) -> str:
     return f"{n} {singular if n == 1 else (plural_ or singular + 's')}"
 
@@ -70,14 +73,14 @@ def duracion(segundos: float) -> str:
     """Duración corta y legible: «45 s», «12 min», «3 h 5 min», «2 días»."""
     s = int(max(0, segundos))
     if s < 60:
-        return f"{s} s"
+        return f"{s}{FIJO}s"
     if s < 3600:
-        return f"{s // 60} min"
+        return f"{s // 60}{FIJO}min"
     if s < 86400:
         h, m = divmod(s // 60, 60)
-        return f"{h} h {m} min" if m else f"{h} h"
+        return f"{h}{FIJO}h{FIJO}{m}{FIJO}min" if m else f"{h}{FIJO}h"
     d = s // 86400
-    return "1 día" if d == 1 else f"{d} días"
+    return f"{d}{FIJO}día" if d == 1 else f"{d}{FIJO}días"
 
 
 class ConexionUnix(http.client.HTTPConnection):

@@ -2,6 +2,11 @@
 
 Del usuario se descubren solos los que tienen su fichero en ~/.config/systemd/user
 (los que has creado tú). Del sistema solo los que se piden en la configuración.
+
+De los demás solo interesan los que han fallado, y no todos igual: uno que has
+puesto tú es un problema; los que trae la distribución para la sesión de
+escritorio (el calendario, el teclado…) suelen fallar sin que nadie los eche de
+menos, así que van aparte.
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ PROPIEDADES = [
     "NextElapseUSecRealtime", "WorkingDirectory",
 ]
 _UNIDAD = re.compile(r"^[A-Za-z0-9:_.@\\-]{1,200}\.(service|timer|socket|path|target|mount)$")
+# Donde se ponen los servicios propios. Los de los paquetes van a /usr/lib y los que se generan solos, a /run.
+_CARPETAS_PROPIAS = ("~/.config/systemd/", "~/.local/share/systemd/", "/etc/systemd/", "/usr/local/")
 
 
 def unidad_valida(nombre: str) -> bool:
@@ -57,6 +64,20 @@ def _carpeta(valor: str | None) -> str | None:
     if valor == "~":
         return str(Path.home())
     return valor or None
+
+
+def es_propia(nombre: str, fichero: str | None) -> bool:
+    """¿Es un servicio que ha puesto alguien a mano, o viene con el sistema? Los de snap están en /etc sin ser de nadie."""
+    if not fichero or nombre.startswith(("snap.", "snap-")):
+        return False
+    return fichero.startswith(tuple(str(Path(c).expanduser()) + "/" for c in _CARPETAS_PROPIAS))
+
+
+def es_del_escritorio(unidad: dict[str, Any]) -> bool:
+    """¿Es de los que pone la distribución para la sesión? Están en /usr o los genera systemd al entrar."""
+    fichero = unidad["fichero"] or ""
+    return unidad["usuario"] and not es_propia(unidad["nombre"], fichero) and (
+        not fichero or fichero.startswith(("/usr/", "/lib/")) or "/systemd/generator" in fichero)
 
 
 def mostrar(unidades: list[str], usuario: bool) -> list[dict[str, Any]]:
@@ -168,6 +189,7 @@ class FuenteSystemd(Fuente):
     def recoger(self) -> dict[str, Any]:
         usuario = mostrar(self.unidades_usuario(), True)
         sistema = mostrar(sorted(set(self.sistema)), False)
+        fallos, del_escritorio = self._otras_fallidas({(u["usuario"], u["nombre"]) for u in usuario + sistema})
         timers = {**{("u", k): v for k, v in temporizadores(True).items()},
                   **{("s", k): v for k, v in temporizadores(False).items()}}
         por_nombre = {(("u" if u["usuario"] else "s"), u["nombre"]): u for u in usuario + sistema}
@@ -181,7 +203,19 @@ class FuenteSystemd(Fuente):
                     unidad["ultimo_resultado"] = servicio.get("resultado")
                     unidad["ultimo_codigo"] = servicio.get("codigo")
         return {
-            "unidades": [u for u in usuario + sistema if u["cargada"]],
-            "fallidas_usuario": fallidas(True),
-            "fallidas_sistema": fallidas(False),
+            "unidades": [u for u in usuario + sistema if u["cargada"] or u["activo"] == "failed"] + fallos,
+            "del_escritorio": del_escritorio,
         }
+
+    @staticmethod
+    def _otras_fallidas(vigiladas: set[tuple[bool, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Las que han fallado sin estar entre las vigiladas: las que pueden importar y las del escritorio."""
+        fallos, del_escritorio = [], []
+        for usuario in (True, False):
+            nombres = [n for n in fallidas(usuario) if unidad_valida(n) and (usuario, n) not in vigiladas]
+            for unidad in mostrar(nombres, usuario):
+                if es_del_escritorio(unidad):
+                    del_escritorio.append(unidad)
+                else:
+                    fallos.append({**unidad, "propia": es_propia(unidad["nombre"], unidad["fichero"])})
+        return fallos, del_escritorio

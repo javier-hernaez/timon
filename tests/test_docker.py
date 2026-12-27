@@ -1,4 +1,4 @@
-"""Pruebas del consumo de los contenedores y de las imágenes nuevas, con un Docker y unos registros de mentira."""
+"""Pruebas de los contenedores, su consumo y las imágenes nuevas, con un Docker y unos registros de mentira."""
 
 from __future__ import annotations
 
@@ -62,21 +62,21 @@ class Consumo(unittest.TestCase):
         self.medir(0, 1_000)
         self.medir(100, 2_000, memoria=50)
         self.medir(400, 3_000, memoria=90)
-        self.assertEqual(self.almacen.consumos(0, 300), {})
+        self.assertEqual(self.almacen.consumos(0, 300)["contenedores"], {})
         self.fuente._guardado -= 301
         self.medir(400, 4_000, memoria=70)
-        series = self.almacen.consumos(0, 300)["web"]
+        series = self.almacen.consumos(0, 300)["contenedores"]["web"]
         self.assertAlmostEqual(series["cpu"][0], (10 + 30 + 0) / 3, places=1)
         self.assertEqual(series["memoria"], [90])
 
     def test_huecos_del_historial(self) -> None:
         self.almacen.guardar_consumo(300, {"web": (1, 10), "db": (2, 20)})
         self.almacen.guardar_consumo(900, {"web": (3, 30)})
-        self.assertEqual(self.almacen.consumos(0, 300), {
+        self.assertEqual(self.almacen.consumos(0, 300), {"desde": 300, "paso": 300, "contenedores": {
             "web": {"cpu": [1, None, 3], "memoria": [10, None, 30]},
-            "db": {"cpu": [2, None, None], "memoria": [20, None, None]}})
+            "db": {"cpu": [2, None, None], "memoria": [20, None, None]}}})
         self.almacen.limpiar()
-        self.assertEqual(self.almacen.consumos(0, 300), {})
+        self.assertEqual(self.almacen.consumos(0, 300), {"desde": 0, "paso": 300, "contenedores": {}})
 
     def test_lectura_de_la_api(self) -> None:
         cliente = docker.ClienteDocker()
@@ -88,6 +88,36 @@ class Consumo(unittest.TestCase):
             self.assertIsNone(cliente.medir("web"))
         with mock.patch.object(cliente, "json", side_effect=docker.ErrorDocker("no such container")):
             self.assertIsNone(cliente.medir("web"))
+
+
+def _de_la_api(nombre: str, etiquetas: dict[str, str]) -> dict[str, Any]:
+    etiquetas = {f"com.docker.compose.{k}": v for k, v in etiquetas.items()}
+    return docker._contenedor({"Id": "0" * 64, "Names": [f"/{nombre}"], "Labels": etiquetas},
+                              {"State": {"Status": "running"}, "Config": {"Image": "img"}, "Image": A})
+
+
+class EtiquetasPerdidas(unittest.TestCase):
+    """Watchtower quita las etiquetas de Compose si iban dentro de la imagen vieja."""
+
+    def test_vuelve_a_su_proyecto(self) -> None:
+        def leer(*contenedores: dict[str, Any]) -> list[tuple[Any, ...]]:
+            docker._devolver_a_su_proyecto(lista := list(contenedores))
+            return [(c["nombre"], c["proyecto"], c["servicio"], c["perdido"]) for c in lista]
+
+        def de(carpeta: str) -> dict[str, str]:
+            return {"project.working_dir": carpeta, "project.config_files": f"{carpeta}/docker-compose.yml"}
+
+        db = _de_la_api("fotos-db-1", {**de("/srv/Fotos/deploy"), "project": "fotos", "service": "db"})
+        self.assertEqual(leer(db, _de_la_api("fotos-app-1", de("/srv/Fotos/deploy")),
+                              _de_la_api("fotos-cola-lenta-1", {**de("/srv/Fotos/deploy"), "service": "cola-lenta"}),
+                              _de_la_api("mi-fotos", de("/srv/Fotos/deploy"))),
+                         [("fotos-db-1", "fotos", "db", False), ("fotos-app-1", "fotos", "app", True),
+                          ("fotos-cola-lenta-1", "fotos", "cola-lenta", True), ("mi-fotos", "fotos", None, True)])
+        # Sin ningún compañero que lo diga, por su nombre o por el de la carpeta.
+        self.assertEqual(leer(_de_la_api("tienda-app-1", de("/srv/deploy")), _de_la_api("radio", de("/srv/Radio"))),
+                         [("tienda-app-1", "tienda", "app", True), ("radio", "radio", None, True)])
+        # Los que no son de Compose se quedan sueltos.
+        self.assertEqual(leer(_de_la_api("busy_rosalind", {})), [("busy_rosalind", None, None, False)])
 
 
 class Imagenes(unittest.TestCase):

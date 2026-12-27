@@ -14,9 +14,12 @@ from typing import Any
 
 from .config import Config
 from .textos import fecha_corta, hace, lista_y, n
-from .util import duracion
+from .util import FIJO, duracion
 
 NIVELES = {"critico": 0, "aviso": 1, "info": 2}
+# Una actualización para el contenedor unos segundos antes de poner el nuevo: si vuelve en este rato, no es una caída.
+GRACIA = 60
+OLVIDO = 14 * 86400  # sin usar un worktree este tiempo, se da por olvidado
 CATEGORIAS = ["caida", "servidor", "copias", "github", "despliegue", "codigo", "pendiente", "docker", "timon"]
 
 
@@ -27,6 +30,7 @@ class Contexto:
     fuentes: dict[str, dict[str, Any]]
     pendientes: list[dict[str, Any]] = field(default_factory=list)
     despliegues: dict[str, dict[str, Any]] = field(default_factory=dict)
+    clave_debil: bool = False  # se entra con la de Centinela y es corta o fácil de adivinar
     ahora: float = field(default_factory=time.time)
 
     def datos(self, fuente: str) -> dict[str, Any] | None:
@@ -47,10 +51,16 @@ class Contexto:
 
 def _aviso(ident: str, nivel: str, categoria: str, titulo: str, *, app: str | None = None,
            detalle: str | None = None, desde: float | None = None, huella: str | None = None,
-           acciones: list[dict[str, Any]] | None = None, enlace: str | None = None) -> dict[str, Any]:
+           acciones: list[dict[str, Any]] | None = None, enlace: str | None = None,
+           no_responde: bool = False) -> dict[str, Any]:
     return {"id": ident, "nivel": nivel, "categoria": categoria, "titulo": titulo, "app": app,
             "detalle": detalle, "desde": desde, "huella": huella or titulo, "acciones": acciones or [],
-            "enlace": enlace}
+            "enlace": enlace, "no_responde": no_responde}
+
+
+def _frases(partes: list[str | None]) -> str | None:
+    """Une varias frases, cada una con su punto final; None si no queda ninguna."""
+    return " ".join(p if p[-1] in ".…!?" else p + "." for p in partes if p) or None
 
 
 def _nombre(ctx: Contexto, ident: str | None, por_defecto: str) -> str:
@@ -78,6 +88,8 @@ def _contenedores(ctx: Contexto) -> list[dict[str, Any]]:
         if c["una_vez"]:
             continue
         if c["estado"] in ("exited", "dead", "created") and (c["politica"] != "no" or app):
+            if c["terminado"] and ctx.ahora - c["terminado"] < GRACIA:
+                continue
             motivo = "lo mató el sistema por falta de memoria" if c["oom"] else (
                 f"terminó con código {c['codigo_salida']}" if c["codigo_salida"] else "está parado")
             avisos.append(_aviso(
@@ -107,7 +119,7 @@ def _contenedores(ctx: Contexto) -> list[dict[str, Any]]:
             "docker:sueltos", "info", "docker", f"{n(len(sueltos), 'contenedor parado', 'contenedores parados')} sin proyecto",
             detalle="Restos de pruebas o de órdenes sueltas: " + (
                 lista_y(nombres) if len(nombres) <= 6 else ", ".join(nombres[:5]) + f" y {len(nombres) - 5} más") + ".",
-            huella=",".join(sorted(nombres)), acciones=[{"tipo": "ir", "vista": "servicios", "etiqueta": "Revisar"}]))
+            huella=",".join(sorted(nombres)), acciones=[{"tipo": "ir", "vista": "servidor/contenedores", "etiqueta": "Revisar"}]))
     return avisos
 
 
@@ -120,9 +132,9 @@ def _consumo(ctx: Contexto) -> list[dict[str, Any]]:
         app = ctx.app_de_contenedor(nombre)
         avisos.append(_aviso(
             f"memoria:{nombre}", "aviso", "docker", f"{nombre} está casi sin memoria", app=app["id"] if app else None,
-            detalle=f"Usa más del 90 % de los {c['limite'] / 1024**2:.0f} MB que tiene de límite; si llega al final, "
+            detalle=f"Usa más del 90{FIJO}% de los {c['limite'] / 1024**2:.0f}{FIJO}MB que tiene de límite; si llega al final, "
             "el sistema lo mata.", acciones=[{"tipo": "registros", "contenedor": nombre},
-                                             {"tipo": "ir", "vista": "servidor", "etiqueta": "Ver consumo"}]))
+                                             {"tipo": "ir", "vista": "servidor/contenedores", "etiqueta": "Ver consumo"}]))
     return avisos
 
 
@@ -150,7 +162,7 @@ def _imagenes(ctx: Contexto) -> list[dict[str, Any]]:
             detalle="; ".join(f"{i['imagen'].partition('@')[0]} ({lista_y(nombres)})" for i, nombres in a_mano[:4])
             + ("…" if len(a_mano) > 4 else "."),
             huella=",".join(f"{i['imagen']}:{i['desde']}" for i, _ in a_mano),
-            acciones=[{"tipo": "ir", "vista": "servicios", "etiqueta": "Ver contenedores"}]))
+            acciones=[{"tipo": "ir", "vista": "servidor/contenedores", "etiqueta": "Ver contenedores"}]))
     return avisos
 
 
@@ -169,6 +181,9 @@ def _centinela(ctx: Contexto, docker: list[dict[str, Any]]) -> list[dict[str, An
                 {"tipo": "registros", "unidad": "centinela.service", "usuario": True},
                 {"tipo": "unidad", "accion": "reiniciar", "unidad": "centinela.service"}]))
         return avisos
+    # Una web que no contesta es que la app no responde; un contenedor o una tarea, que algo suyo falla.
+    webs = {f"{ident}/{c.get('nombre')}" for ident, a in (datos.get("apps") or {}).items()
+            for c in a["comprobaciones"] if c.get("tipo") == "http"}
     for c in datos["comprobaciones"]:
         app = ctx.app(c["app"])
         app_id = app["id"] if app else c["app"]
@@ -189,8 +204,9 @@ def _centinela(ctx: Contexto, docker: list[dict[str, Any]]) -> list[dict[str, An
                 f"centinela:{c['clave']}", "critico", "caida", f"{nombre_app}: falla «{c['nombre']}»", app=app_id,
                 detalle=f"{detalle} desde {hace(c['incidente']['inicio'], ctx.ahora)}.",
                 desde=c["incidente"]["inicio"], huella=str(c["incidente"]["id"]), acciones=acciones,
-                enlace=ctx.config.centinela_url))
-        elif not c["ok"]:
+                enlace=ctx.config.centinela_url, no_responde=c["clave"] in webs))
+        elif not c["ok"] and datos["ultima_ronda"] - c["ts"] < 300:
+            # Si las demás siguen y esta se ha quedado atrás, ya no cuenta: se ha quitado o está en mantenimiento.
             avisos.append(_aviso(
                 f"centinela:{c['clave']}", "aviso", "caida", f"{nombre_app}: «{c['nombre']}» acaba de fallar", app=app_id,
                 detalle=f"{c['detalle']}. Centinela lo confirmará en la próxima ronda.", desde=c["ts"],
@@ -198,48 +214,81 @@ def _centinela(ctx: Contexto, docker: list[dict[str, Any]]) -> list[dict[str, An
     return avisos
 
 
+_RESULTADOS = {
+    "oom-kill": "lo cerró el sistema por falta de memoria", "signal": "se cerró de golpe", "core-dump": "se cerró de golpe",
+    "timeout": "tardó demasiado en responder", "watchdog": "dejó de dar señales de vida",
+    "start-limit-hit": "falló demasiadas veces seguidas y systemd dejó de intentarlo",
+    "resources": "no pudo arrancar por falta de recursos",
+}
+
+
+def _motivo(resultado: str | None, codigo: int | None) -> str:
+    """Por qué falló un servicio, dicho en cristiano a partir del resultado que da systemd."""
+    texto = _RESULTADOS.get(resultado or "")
+    return texto or ("terminó con error" + (f" (código {codigo})" if codigo else ""))
+
+
 def _systemd(ctx: Contexto) -> list[dict[str, Any]]:
     avisos: list[dict[str, Any]] = []
     datos = ctx.datos("systemd")
     if not datos:
         return avisos
-    por_nombre = {(u["usuario"], u["nombre"]): u for u in datos["unidades"]}
-    vistos = set()
-    for usuario, lista in ((True, datos["fallidas_usuario"]), (False, datos["fallidas_sistema"])):
-        for nombre in lista:
-            unidad = por_nombre.get((usuario, nombre)) or {}
-            vistos.add((usuario, nombre))
-            acciones: list[dict[str, Any]] = [{"tipo": "registros", "unidad": nombre, "usuario": usuario}]
-            if usuario:
-                acciones.append({"tipo": "unidad", "accion": "reiniciar", "unidad": nombre})
-            app = next((a for a in ctx.apps if nombre in a["unidades"]), None)
-            avisos.append(_aviso(
-                f"unidad:{nombre}", "critico", "caida", f"{nombre} ha fallado", app=app["id"] if app else None,
-                detalle=(unidad.get("descripcion") or "") + (" (servicio del sistema; reiniciarlo pide sudo)." if not usuario else "."),
-                desde=unidad.get("desde"), huella=str(unidad.get("desde")), acciones=acciones))
+    fallidas = {(u["usuario"], u["nombre"]) for u in datos["unidades"] if u["activo"] == "failed"}
     for unidad in datos["unidades"]:
-        clave = (unidad["usuario"], unidad["nombre"])
-        if clave in vistos:
-            continue
-        app = next((a for a in ctx.apps if unidad["nombre"] in a["unidades"]), None)
+        nombre, usuario = unidad["nombre"], unidad["usuario"]
+        app = next((a for a in ctx.apps if nombre in a["unidades"]), None)
         app_id = app["id"] if app else None
-        es_timer = unidad["nombre"].endswith(".timer")
+        es_timer = nombre.endswith(".timer")
+        acciones: list[dict[str, Any]] = [{"tipo": "registros", "unidad": nombre, "usuario": usuario}]
+        if unidad["activo"] == "failed":
+            # Uno de un paquete del sistema que nadie ha pedido vigilar merece un vistazo, no una alarma.
+            importa = app or unidad.get("propia", True)
+            motivo = _motivo(unidad.get("resultado"), unidad.get("codigo")).capitalize()
+            detalle = [unidad.get("descripcion"), f"{motivo} {hace(unidad.get('desde'), ctx.ahora)}".strip(),
+                       None if usuario else "Es del sistema: reiniciarlo pide sudo"]
+            avisos.append(_aviso(
+                f"unidad:{nombre}", "critico" if importa else "aviso", "caida" if importa else "servidor",
+                f"{nombre} ha fallado", app=app_id, detalle=_frases(detalle), desde=unidad.get("desde"),
+                huella=str(unidad.get("desde")),
+                acciones=acciones + ([{"tipo": "unidad", "accion": "reiniciar", "unidad": nombre}] if usuario else [])))
+            continue
         if (unidad["activo"] == "inactive" and unidad.get("habilitada") == "enabled"
                 and unidad.get("tipo") not in ("oneshot",) and not unidad.get("programada")):
             avisos.append(_aviso(
-                f"unidad:{unidad['nombre']}", "critico" if not es_timer else "aviso", "caida",
-                f"{unidad['nombre']} está parado" if not es_timer else f"La tarea {unidad['nombre']} está desactivada",
-                app=app_id, detalle=unidad.get("descripcion"), desde=unidad.get("desde"),
-                acciones=[{"tipo": "registros", "unidad": unidad["nombre"], "usuario": unidad["usuario"]}] + (
-                    [{"tipo": "unidad", "accion": "arrancar", "unidad": unidad["nombre"]}] if unidad["usuario"] else [])))
-        if es_timer and unidad.get("ultimo_resultado") not in (None, "success"):
-            servicio = unidad.get("activa") or unidad["nombre"]
+                f"unidad:{nombre}", "critico" if not es_timer else "aviso", "caida",
+                f"{nombre} está parado" if not es_timer else f"La tarea {nombre} está desactivada",
+                app=app_id, detalle=_frases([unidad.get("descripcion")]), desde=unidad.get("desde"),
+                acciones=acciones + ([{"tipo": "unidad", "accion": "arrancar", "unidad": nombre}] if usuario else [])))
+        servicio = unidad.get("activa") or nombre
+        if es_timer and unidad.get("ultimo_resultado") not in (None, "success") and (usuario, servicio) not in fallidas:
+            motivo = _motivo(unidad["ultimo_resultado"], unidad.get("ultimo_codigo")).capitalize()
             avisos.append(_aviso(
-                f"tarea:{unidad['nombre']}", "critico", "caida", f"La última ejecución de {servicio} falló",
-                app=app_id, detalle=f"Resultado: {unidad['ultimo_resultado']}, código {unidad.get('ultimo_codigo')}.",
+                f"tarea:{nombre}", "critico", "caida", f"La última ejecución de {servicio} falló",
+                app=app_id, detalle=_frases([f"{motivo} {hace(unidad.get('ultima'), ctx.ahora)}".strip()]),
                 desde=unidad.get("ultima"), huella=str(unidad.get("ultima")),
-                acciones=[{"tipo": "registros", "unidad": servicio, "usuario": unidad["usuario"]}]))
+                acciones=[{"tipo": "registros", "unidad": servicio, "usuario": usuario}]))
+    if datos.get("del_escritorio"):
+        avisos.append(_escritorio(datos["del_escritorio"], ctx.ahora))
     return avisos
+
+
+def _escritorio(unidades: list[dict[str, Any]], ahora: float) -> dict[str, Any]:
+    """Servicios de la sesión de escritorio que fallaron: todos en un solo aviso, y de los que pueden esperar."""
+    uno = len(unidades) == 1
+    lo = "lo" if uno else "los"
+    nombres = sorted(u["nombre"].rsplit(".", 1)[0] for u in unidades)
+    ultimo = max((u.get("desde") or 0) for u in unidades) or None
+    sin_memoria = all(u.get("resultado") == "oom-kill" for u in unidades)
+    return _aviso(
+        "escritorio:fallidos", "info", "servidor",
+        f"{n(len(unidades), 'servicio')} del escritorio {'falló' if uno else 'fallaron'}", desde=ultimo,
+        detalle=_frases([
+            f"El sistema {lo} cerró por falta de memoria {hace(ultimo, ahora)}".strip() if sin_memoria else None,
+            f"No {'es' if uno else 'son'} de ninguna app: "
+            + (lista_y(nombres) if len(nombres) <= 5 else ", ".join(nombres[:4]) + f" y {len(nombres) - 4} más"),
+            f"Si no {lo} echas en falta, esta orden {lo} quita de la lista"]),
+        huella=",".join(nombres),
+        acciones=[{"tipo": "copiar", "texto": "systemctl --user reset-failed", "etiqueta": "Copiar orden"}])
 
 
 def _publicos(ctx: Contexto, centinela: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -268,7 +317,8 @@ def _publicos(ctx: Contexto, centinela: list[dict[str, Any]]) -> list[dict[str, 
         elif v4["estado"] in ("error", "certificado") and v6["estado"] in ("error", "certificado", "sin_dns"):
             avisos.append(_aviso(
                 f"publico:{app_id}", "critico", "caida", f"{nombre} no responde desde internet", app=app_id,
-                detalle=v4["detalle"] + ".", desde=sondeo["ts"], huella=v4["estado"], enlace=sondeo["url"]))
+                detalle=v4["detalle"] + ".", desde=sondeo["ts"], huella=v4["estado"], enlace=sondeo["url"],
+                no_responde=True))
     return avisos
 
 
@@ -287,21 +337,21 @@ def _servidor(ctx: Contexto) -> list[dict[str, Any]]:
         else:
             continue
         avisos.append(_aviso(
-            f"disco:{disco['punto']}", nivel, "servidor", f"El disco {disco['punto']} está al {disco['uso']:.0f} %",
+            f"disco:{disco['punto']}", nivel, "servidor", f"El disco {disco['punto']} está al {disco['uso']:.0f}{FIJO}%",
             detalle=f"Quedan {_bytes(disco['libre'])} libres.", huella=f"{nivel}",
-            acciones=[{"tipo": "ir", "vista": "servidor", "etiqueta": "Ver espacio"}]))
+            acciones=[{"tipo": "ir", "vista": "servidor#espacio", "etiqueta": "Ver espacio"}]))
     if datos.get("temperatura") and datos["temperatura"] >= umbral.temperatura:
         avisos.append(_aviso(
-            "temperatura", "aviso", "servidor", f"La CPU está a {datos['temperatura']:.0f} °C",
+            "temperatura", "aviso", "servidor", f"La CPU está a {datos['temperatura']:.0f}{FIJO}°C",
             detalle="Mira si algo está tirando de la CPU o si el equipo respira bien.", huella="caliente"))
     memoria = datos.get("memoria") or {}
     if memoria.get("uso") and memoria["uso"] >= 92:
-        avisos.append(_aviso("memoria", "aviso", "servidor", f"La memoria está al {memoria['uso']:.0f} %",
+        avisos.append(_aviso("memoria", "aviso", "servidor", f"La memoria está al {memoria['uso']:.0f}{FIJO}%",
                              detalle="Con tan poco margen el sistema puede empezar a matar procesos.", huella="llena"))
     red = datos.get("red") or {}
     if red and not red.get("inalambrica") and red.get("velocidad") and red["velocidad"] < 1000:
         avisos.append(_aviso(
-            "red:velocidad", "aviso", "servidor", f"La red va a {red['velocidad']} Mb/s",
+            "red:velocidad", "aviso", "servidor", f"La red va a {red['velocidad']}{FIJO}Mb/s",
             detalle=f"La tarjeta {red['interfaz']} admite más. Suele ser el cable o el puerto del router.",
             huella=str(red["velocidad"])))
     if red.get("caidas_hoy"):
@@ -324,7 +374,7 @@ def _servidor(ctx: Contexto) -> list[dict[str, Any]]:
             avisos.append(_aviso(
                 f"arranque:{actual['id']}", "aviso", "servidor", "El servidor se apagó de golpe",
                 detalle=detalle,
-                desde=actual["inicio"], acciones=[{"tipo": "ir", "vista": "servidor", "etiqueta": "Ver encendidos"}]))
+                desde=actual["inicio"], acciones=[{"tipo": "ir", "vista": "servidor#encendidos", "etiqueta": "Ver encendidos"}]))
     disco_docker = ctx.datos("docker_disco")
     if disco_docker:
         recuperable = (disco_docker["imagenes"]["recuperable"] + disco_docker["cache"]["recuperable"]
@@ -337,7 +387,7 @@ def _servidor(ctx: Contexto) -> list[dict[str, Any]]:
                 detalle=f"{n(disco_docker['imagenes']['sin_usar'], 'imagen', 'imágenes')} sin usar por ningún contenedor "
                 f"y {_bytes(disco_docker['cache']['recuperable'])} de caché de compilación. Ojo: algunas son "
                 "herramientas que solo se usan de vez en cuando.",
-                huella=str(round(recuperable / 1024**3)), acciones=[{"tipo": "ir", "vista": "servidor", "etiqueta": "Ver espacio"}]))
+                huella=str(round(recuperable / 1024**3)), acciones=[{"tipo": "ir", "vista": "servidor#espacio", "etiqueta": "Ver espacio"}]))
     return avisos
 
 
@@ -345,7 +395,7 @@ def _bytes(valor: float) -> str:
     for unidad in ("B", "KB", "MB", "GB", "TB"):
         if valor < 1024 or unidad == "TB":
             texto = f"{valor:.1f}" if unidad in ("GB", "TB") and valor < 100 else f"{valor:.0f}"
-            return f"{texto.replace('.', ',')} {unidad}"
+            return f"{texto.replace('.', ',')}{FIJO}{unidad}"
         valor /= 1024
     return ""
 
@@ -462,29 +512,58 @@ def _git(ctx: Contexto) -> list[dict[str, Any]]:
                 f"{nombre}: {n(repo['sin_publicar'], 'commit', 'commits')} en develop sin publicar",
                 app=app_id, detalle=f"develop va por delante de {repo['principal']}.", huella=str(repo["sin_publicar"]),
                 acciones=ver))
-        if repo["worktrees"]:
+        # Tener worktrees es normal; lo que hay que recordar son los que se quedaron olvidados.
+        olvidados = [w for w in repo["worktrees"] if w.get("prunable") or ctx.ahora - (w.get("ts") or ctx.ahora) > OLVIDO]
+        if olvidados:
+            uno = len(olvidados) == 1
             avisos.append(_aviso(
-                f"repo:{nombre}:worktrees", "info", "codigo", f"{nombre}: {n(len(repo['worktrees']), 'worktree', 'worktrees')} además del principal",
-                app=app_id, detalle=lista_y([w.get("rama") or w["ruta"] for w in repo["worktrees"][:4]]) + ".",
-                huella=",".join(w["ruta"] for w in repo["worktrees"]), acciones=ver))
+                f"repo:{nombre}:worktrees", "info", "codigo",
+                f"{nombre}: {n(len(olvidados), 'worktree olvidado', 'worktrees olvidados')}", app=app_id,
+                detalle=_frases([lista_y([w.get("rama") or w["ruta"] for w in olvidados[:4]])
+                                 + ": sin tocar desde hace más de dos semanas", f"Si ya no {'lo' if uno else 'los'} necesitas, quíta{'lo' if uno else 'los'} con "
+                                 "git worktree remove"]),
+                huella=",".join(w["ruta"] for w in olvidados), acciones=ver))
+    return avisos
+
+
+def _compose(ctx: Contexto) -> list[dict[str, Any]]:
+    avisos = []
+    perdidos: dict[str, list[str]] = {}
+    carpetas = {proyecto: info["carpeta"] for proyecto, info in ((ctx.datos("compose") or {}).get("proyectos") or {}).items()}
+    for c in (ctx.datos("docker") or {}).get("contenedores", []):
+        if c.get("perdido"):
+            perdidos.setdefault(c["proyecto"], []).append(c["nombre"])
+            carpetas.setdefault(c["proyecto"], c["carpeta"])
+    for proyecto, carpeta in carpetas.items():
+        info = ((ctx.datos("compose") or {}).get("proyectos") or {}).get(proyecto) or {}
+        desfasados, sin_dueno = info.get("desfasados") or [], perdidos.get(proyecto) or []
+        if not desfasados and not sin_dueno:
+            continue
+        app = next((a for a in ctx.apps if a.get("docker") == proyecto), None)
+        nombre = app["nombre"] if app else proyecto
+        detalle = []
+        if desfasados:
+            detalle.append(f"El docker-compose.yml ha cambiado y {lista_y(desfasados)} "
+                           f"{'sigue' if len(desfasados) == 1 else 'siguen'} con la configuración "
+                           "anterior (Watchtower solo cambia la imagen)")
+        if sin_dueno:
+            uno = len(sin_dueno) == 1
+            lo = "lo" if uno else "los"
+            detalle += [f"{lista_y(sin_dueno)} {'funciona' if uno else 'funcionan'}, pero Compose ya no {lo} reconoce y "
+                        "«docker compose up» fallará",
+                        f"Esta orden {lo} quita y {lo} crea de nuevo; los volúmenes no se tocan"]
+        orden = f"cd {carpeta} && " + (f"docker rm -f {' '.join(sin_dueno)} && " if sin_dueno else "") + "docker compose up -d"
+        avisos.append(_aviso(
+            f"compose:{proyecto}", "aviso", "despliegue",
+            f"{nombre}: cambios del compose sin aplicar" if desfasados
+            else f"{nombre}: Compose ha perdido {n(len(sin_dueno), 'contenedor', 'contenedores')}",
+            app=app["id"] if app else None, detalle=_frases(detalle), huella=",".join(desfasados + sin_dueno),
+            acciones=[{"tipo": "copiar", "texto": orden, "etiqueta": "Copiar orden"}]))
     return avisos
 
 
 def _despliegues(ctx: Contexto) -> list[dict[str, Any]]:
     avisos = []
-    compose = ctx.datos("compose") or {}
-    for proyecto, info in (compose.get("proyectos") or {}).items():
-        app = next((a for a in ctx.apps if a.get("docker") == proyecto), None)
-        nombre = app["nombre"] if app else proyecto
-        if info["desfasados"]:
-            avisos.append(_aviso(
-                f"compose:{proyecto}", "aviso", "despliegue", f"{nombre}: cambios del compose sin aplicar",
-                app=app["id"] if app else None,
-                detalle=f"El docker-compose.yml ha cambiado y {lista_y(info['desfasados'])} sigue con la configuración "
-                "anterior (Watchtower solo cambia la imagen).",
-                huella=",".join(info["desfasados"]),
-                acciones=[{"tipo": "copiar", "texto": f"cd {info['carpeta']} && docker compose up -d",
-                           "etiqueta": "Copiar orden"}]))
     for app_id, info in ctx.despliegues.items():
         if info.get("pendientes"):
             nombre = _nombre(ctx, app_id, app_id)
@@ -518,7 +597,8 @@ def _github(ctx: Contexto) -> list[dict[str, Any]]:
                 nombres = [f["nombre"] for f in ci["fallos"] if f.get("nombre")]
                 avisos.append(_aviso(
                     f"ci:{slug}:{rama}", nivel, "github", f"{nombre}: CI en rojo en {rama}", app=app_id,
-                    detalle=("Falla " + lista_y(nombres[:4]) + ".") if nombres else "Algún paso del CI ha fallado.",
+                    detalle=(("Falla " if len(nombres) == 1 else "Fallan ") + lista_y(nombres[:4]) + ".") if nombres
+                    else "Algún paso del CI ha fallado.",
                     huella=ci["sha"], enlace=(ci["fallos"][0].get("url") if ci["fallos"] else f"{repo['url']}/actions")))
         prs = repo["prs"]
         humanos = [p for p in prs if not p["dependabot"] and not p["borrador"]]
@@ -573,6 +653,14 @@ def _pendientes(ctx: Contexto) -> list[dict[str, Any]]:
     return avisos
 
 
+def _acceso(ctx: Contexto) -> list[dict[str, Any]]:
+    if not ctx.clave_debil:
+        return []
+    return [_aviso("timon:clave", "aviso", "timon", "La contraseña de Centinela es débil",
+                   detalle="Ahora abre también Timón y, desde aquí, todas tus apps. Cámbiala por una de al menos "
+                           "16 caracteres, difícil de adivinar. En la terminal: python3 -m centinela clave.")]
+
+
 def _fuentes(ctx: Contexto) -> list[dict[str, Any]]:
     avisos = []
     nombres = {"sistema": "el estado del servidor", "systemd": "los servicios de systemd", "git": "los repos",
@@ -591,7 +679,7 @@ def calcular(ctx: Contexto) -> list[dict[str, Any]]:
     centinela = _centinela(ctx, docker)
     avisos = (centinela + docker + _systemd(ctx) + _publicos(ctx, centinela) + _servidor(ctx) + _copias(ctx)
               + _consumo(ctx) + _imagenes(ctx)
-              + _git(ctx) + _despliegues(ctx) + _github(ctx) + _pendientes(ctx) + _fuentes(ctx))
+              + _git(ctx) + _compose(ctx) + _despliegues(ctx) + _github(ctx) + _pendientes(ctx) + _acceso(ctx) + _fuentes(ctx))
     vistos, unicos = set(), []
     for aviso in avisos:
         if aviso["id"] not in vistos:
@@ -601,50 +689,39 @@ def calcular(ctx: Contexto) -> list[dict[str, Any]]:
     return unicos
 
 
-def frase(avisos: list[dict[str, Any]], apps: list[dict[str, Any]]) -> dict[str, str]:
-    """Titular y subtítulo de la portada, en una frase que se lea de corrido."""
-    criticos = [a for a in avisos if a["nivel"] == "critico"]
-    resto = [a for a in avisos if a["nivel"] != "critico"]
-    if criticos:
-        apps_caidas = {a["app"] for a in criticos if a["categoria"] == "caida" and a["app"]}
-        if len(criticos) == 1:
-            titular = criticos[0]["titulo"] + "."
-        elif len(apps_caidas) == 1 and all(a["app"] in apps_caidas for a in criticos):
-            nombre = next((x["nombre"] for x in apps if x["id"] in apps_caidas), "Una app")
-            titular = f"{nombre} tiene {n(len(criticos), 'problema', 'problemas')}."
-        else:
-            titular = f"Hay {n(len(criticos), 'problema', 'problemas')} ahora mismo."
-        tono = "critico"
-    elif any(a["nivel"] == "aviso" for a in resto):
-        titular, tono = "Todo funciona.", "aviso"
-    else:
-        titular, tono = "Todo en orden.", "ok"
+def frase(avisos: list[dict[str, Any]], apps: list[dict[str, Any]]) -> dict[str, Any]:
+    """Lo primero que se lee al entrar, en pocas palabras: qué falla o que todo funciona.
 
-    partes = []
-    cuenta = lambda categoria, nivel=None: [a for a in resto if a["categoria"] == categoria and (not nivel or a["nivel"] == nivel)]
-    sin_commitear = [a for a in resto if a["id"].endswith(":cambios")]
-    sin_subir = [a for a in resto if a["id"].endswith(":sin_subir")]
-    if sin_commitear:
-        partes.append(f"{n(len(sin_commitear), 'repo', 'repos')} con cambios sin commitear")
-    if sin_subir:
-        partes.append(f"{n(len(sin_subir), 'repo', 'repos')} con commits sin subir")
-    prs = [a for a in cuenta("github") if a["id"].startswith(("prs:", "dependabot:"))]
-    if prs:
-        partes.append(f"{n(len(prs), 'repo', 'repos')} con PR esperando")
-    despliegue = cuenta("despliegue", "aviso")
-    if despliegue:
-        partes.append(n(len(despliegue), "despliegue pendiente", "despliegues pendientes"))
-    vencidos = [a for a in cuenta("pendiente") if a["nivel"] == "aviso"]
-    if vencidos:
-        partes.append(n(len(vencidos), "pendiente vencido", "pendientes vencidos"))
-    if len(criticos) == 1 and criticos[0].get("detalle"):
-        subtitulo = criticos[0]["detalle"] + (f" Además, tienes {lista_y(partes)}." if partes else "")
-    elif len(criticos) > 1:
-        subtitulo = lista_y([a["titulo"] for a in criticos[:3]]) + ("…" if len(criticos) > 3 else ".")
-    elif partes:
-        subtitulo = ("Además, tienes " if criticos else "Tienes ") + lista_y(partes) + "."
-    elif tono == "ok":
-        subtitulo = "Nada caído, nada sin commitear, nada esperando."
+    Lo que está a medias (commits, PR, copias por probar…) no sale aquí: eso no es que algo vaya mal.
+    """
+    criticos = [a for a in avisos if a["nivel"] == "critico"]
+    if not criticos:
+        return {"titular": "Todo funciona", "detalle": None, "tono": "ok"}
+    nombres = {a["id"]: a["nombre"] for a in apps}
+    caidas: dict[str, bool] = {}  # cada app con fallos y si es que no responde
+    for aviso in criticos:
+        if aviso["categoria"] == "caida" and aviso["app"] in nombres:
+            caidas[aviso["app"]] = caidas.get(aviso["app"], False) or bool(aviso.get("no_responde"))
+    solo_apps = all(a["categoria"] == "caida" and a["app"] in caidas for a in criticos)
+    cuales = lista_y([nombres[i] for i in caidas]) if len(caidas) <= 3 else n(len(caidas), "app")
+    if solo_apps and all(caidas.values()):
+        titular = f"{cuales} no {'responde' if len(caidas) == 1 else 'responden'}"
+    elif len(criticos) == 1:
+        titular = criticos[0]["titulo"]
+    elif solo_apps:
+        titular = f"{'Falla' if len(caidas) == 1 else 'Fallan'} {cuales}"
     else:
-        subtitulo = "Nada caído; abajo tienes lo que queda por revisar."
-    return {"titular": titular, "subtitulo": subtitulo, "tono": tono}
+        titular = f"Hay {n(len(criticos), 'problema')}"
+    if len(criticos) == 1:
+        detalle = criticos[0].get("detalle")
+    else:
+        detalle = "; ".join(a["titulo"] for a in criticos[:3]) + (f" y {len(criticos) - 3} más." if len(criticos) > 3 else ".")
+    # Las demás, sin contar ninguna de las que ya tienen algo: una app con el CI en rojo no es «otra».
+    con_algo = {a["app"] for a in criticos} & nombres.keys()
+    otras = sum(1 for a in apps if a.get("comprobaciones") and a["id"] not in con_algo)
+    if con_algo and otras:
+        resto = "La otra funciona." if otras == 1 else f"Las otras {otras} funcionan."
+        if detalle and detalle[-1] not in ".…!?":  # lo que dice un programa al fallar no suele traer punto
+            detalle += "."
+        detalle = f"{detalle} {resto}" if detalle else resto
+    return {"titular": titular, "detalle": detalle, "tono": "critico"}

@@ -125,6 +125,12 @@ ESQUEMA = [
         PRIMARY KEY (ts, contenedor)
     ) WITHOUT ROWID;
     """,
+    # 5: con qué clave se abrió cada sesión, para que cambiarla las cierre. Y fuera lo que se anotó de los contenedores
+    #    hasta la 1.3: era cada paso de cada uno, también de los de pruebas, y no dejaba ver lo demás.
+    """
+    ALTER TABLE sesiones ADD COLUMN clave TEXT NOT NULL DEFAULT '';
+    DELETE FROM bitacora WHERE tipo = 'contenedor';
+    """,
 ]
 
 DIAS_BITACORA = 120
@@ -250,13 +256,13 @@ class Almacen:
             self._con.executemany("INSERT OR REPLACE INTO consumos (ts, contenedor, cpu, memoria) VALUES (?, ?, ?, ?)",
                                   [(ts, nombre, cpu, memoria) for nombre, (cpu, memoria) in valores.items()])
 
-    def consumos(self, desde: int, paso: int) -> dict[str, dict[str, list[float | None]]]:
-        """Por contenedor, CPU media y memoria máxima en cada intervalo. Los huecos quedan a None."""
+    def consumos(self, desde: int, paso: int) -> dict[str, Any]:
+        """Por contenedor, CPU media y memoria máxima en cada intervalo desde `desde`. Los huecos quedan a None."""
         filas = self.consulta(
             "SELECT contenedor, ts / ? AS tramo, AVG(cpu) AS cpu, MAX(memoria) AS memoria FROM consumos "
             "WHERE ts >= ? GROUP BY contenedor, ts / ? ORDER BY tramo", (paso, desde, paso))
         if not filas:
-            return {}
+            return {"desde": desde, "paso": paso, "contenedores": {}}
         primero, ultimo = filas[0]["tramo"], filas[-1]["tramo"]
         series: dict[str, dict[str, list[float | None]]] = {}
         for fila in filas:
@@ -264,7 +270,7 @@ class Almacen:
                                                            "memoria": [None] * (ultimo - primero + 1)})
             serie["cpu"][fila["tramo"] - primero] = round(fila["cpu"], 2)
             serie["memoria"][fila["tramo"] - primero] = fila["memoria"]
-        return series
+        return {"desde": primero * paso, "paso": paso, "contenedores": series}
 
     # ----------------------------------------------------------- mantenimiento
     def limpiar(self) -> None:

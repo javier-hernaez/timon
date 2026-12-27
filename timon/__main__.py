@@ -1,7 +1,9 @@
 """Uso:
 
     python3 -m timon            arranca el panel (por defecto en http://127.0.0.1:8040/)
-    python3 -m timon clave      pone o cambia la clave de acceso
+    python3 -m timon clave      pone o cambia la contraseña del panel (si no se usa la de Centinela)
+    python3 -m timon pase APP   crea el secreto para entrar en otra app sin contraseña (docs/pases.md)
+                                (--en FICHERO: lo escribe allí; con --variable, como VARIABLE=… de un .env)
     python3 -m timon clave-claude   pone la clave aparte para los encargos a Claude
                                     (--generar: la inventa Timón; --quitar: desactiva los encargos)
     python3 -m timon sesiones   lista las sesiones abiertas (--cerrar: las cierra todas)
@@ -22,14 +24,16 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import __version__, config, rutas
+from . import __version__, config, pases, rutas
 from .almacen import Almacen
 from .seguridad import (
     MINIMO_CLAUDE,
     MINIMO_PANEL,
+    Cerradura,
     GuardiaClaude,
     Sesiones,
     comprobar_clave,
+    escribir_privado,
     generar_clave,
     guardar_clave,
     leer_clave,
@@ -42,9 +46,9 @@ def _servir(cfg: config.Config, almacen: Almacen, demo: bool = False) -> int:
     from .web import servidor
 
     if demo:
-        from .demo import fuentes_demo
+        from .demo import EquipoDemo, fuentes_demo
 
-        timon = Timon(cfg, almacen, fuentes=fuentes_demo(almacen), escuchar_docker=False)
+        timon = Timon(cfg, almacen, fuentes=fuentes_demo(almacen), equipo=EquipoDemo())
     else:
         timon = Timon(cfg, almacen)
     try:
@@ -87,9 +91,13 @@ def _pedir_clave(minimo: dict[str, int], distinta_de: Path, nombre_otra: str) ->
         return clave
 
 
-def _clave() -> int:
+def _clave(cfg: config.Config) -> int:
     rutas.preparar()
-    print(f"Clave para entrar en Timón: al menos {MINIMO_PANEL['largo']} caracteres y difícil de adivinar.")
+    if Cerradura(rutas.fichero_clave(), cfg.clave_centinela).es_de_centinela:
+        print("En Timón se entra con la contraseña de Centinela (clave_de_centinela en timon.toml).\n"
+              "Para cambiarla, en la carpeta de Centinela: python3 -m centinela clave")
+        return 0
+    print(f"Contraseña para entrar en Timón: al menos {MINIMO_PANEL['largo']} caracteres y difícil de adivinar.")
     clave = _pedir_clave(MINIMO_PANEL, rutas.fichero_clave_claude(), "clave de Claude")
     guardar_clave(rutas.fichero_clave(), clave)
     print(f"Guardada en {rutas.fichero_clave()}")
@@ -97,6 +105,33 @@ def _clave() -> int:
         cerradas = Sesiones(Almacen(rutas.base_de_datos())).cerrar_todas()
         if cerradas:
             print(f"Cerradas {cerradas} sesiones abiertas con la clave anterior.")
+    return 0
+
+
+def _pase(cfg: config.Config, app: str | None, en: str | None, variable: str | None, nuevo: bool) -> int:
+    """Crea (o reutiliza) el secreto que comparten Timón y una app, y lo deja donde la app lo lea."""
+    ajuste = next((a for a in cfg.apps if a.id == app), None)
+    if not app or not ajuste:
+        conocidas = ", ".join(a.id for a in cfg.apps) or "ninguna"
+        print(f"Di qué app: python3 -m timon pase APP. En timon.toml están: {conocidas}.", file=sys.stderr)
+        return 2
+    rutas.preparar()
+    habia = pases.secreto(app)
+    secreto = habia if habia and not nuevo else pases.crear_secreto(app)
+    print(f"Secreto {'de siempre' if secreto == habia else 'nuevo'} de {app} en {pases.fichero(app)}")
+    if en:
+        destino = Path(en).expanduser()
+        try:
+            if variable:
+                pases.poner_en_env(destino, variable, secreto)
+            else:
+                escribir_privado(destino, secreto + "\n")
+        except (OSError, ValueError) as error:
+            print(f"No puedo escribirlo en {destino}: {error}", file=sys.stderr)
+            return 1
+        print(f"Escrito en {destino}{f' como {variable}' if variable else ''}. Reinicia la app para que lo lea.")
+    if not ajuste.pase:
+        print(f"Falta decir en timon.toml, en la app {app}, qué ruta acepta el pase: pase = \"/api/entrar/timon\"")
     return 0
 
 
@@ -150,7 +185,8 @@ def _resumen(cfg: config.Config, almacen: Almacen) -> int:
     timon.recomponer()
     publico = timon.estado.publico
     print(publico["portada"]["titular"])
-    print(publico["portada"]["subtitulo"])
+    if publico["portada"]["detalle"]:
+        print(publico["portada"]["detalle"])
     print()
     marcas = {"critico": "✕", "aviso": "!", "info": "·"}
     for aviso in publico["atencion"]:
@@ -163,7 +199,11 @@ def _resumen(cfg: config.Config, almacen: Almacen) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="timon", description="Panel de mando de tus apps, tu código y tu servidor.")
     parser.add_argument("orden", nargs="?", default="servir",
-                        choices=["servir", "clave", "clave-claude", "sesiones", "rutas", "resumen", "demo"])
+                        choices=["servir", "clave", "clave-claude", "pase", "sesiones", "rutas", "resumen", "demo"])
+    parser.add_argument("app", nargs="?", help="pase: el id de la app en timon.toml")
+    parser.add_argument("--en", metavar="FICHERO", help="pase: dónde dejar el secreto para que la app lo lea")
+    parser.add_argument("--variable", help="pase: escribirlo en el fichero como VARIABLE=secreto (para un .env)")
+    parser.add_argument("--nuevo", action="store_true", help="pase: cambia el secreto por otro")
     parser.add_argument("--generar", action="store_true", help="clave-claude: crea una clave aleatoria")
     parser.add_argument("--quitar", action="store_true", help="clave-claude: quita la clave (desactiva los encargos)")
     parser.add_argument("--cerrar", action="store_true", help="sesiones: cierra todas las sesiones abiertas")
@@ -174,8 +214,6 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.detalle else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    if args.orden == "clave":
-        return _clave()
     if args.orden == "clave-claude":
         return _clave_claude(args.generar, args.quitar)
     if args.orden == "sesiones":
@@ -191,8 +229,11 @@ def main(argv: list[str] | None = None) -> int:
         rutas.preparar()
         guardar_clave(rutas.fichero_clave(), "timon-demo-1")
         guardar_clave(rutas.fichero_clave_claude(), "timon-demo-claude-1")
+        from .demo import claude_de_mentira
+
         cfg = config.desde_dict({"general": {"escuchar": args.escuchar or "127.0.0.1:8041", "github": False,
-                                             "comprobar_publicos": False, "proyectos": str(temporal / "nada")}})
+                                             "comprobar_publicos": False, "proyectos": str(temporal / "nada")},
+                                 "claude": {"orden": str(claude_de_mentira(temporal)), "carpeta": str(temporal), "aparte": False}})
         print("Demo: la clave es timon-demo-1 y la de Claude, timon-demo-claude-1")
         return _servir(cfg, Almacen(rutas.base_de_datos()), demo=True)
 
@@ -201,6 +242,10 @@ def main(argv: list[str] | None = None) -> int:
     except config.ErrorConfig as error:
         print(f"Error en la configuración: {error}", file=sys.stderr)
         return 2
+    if args.orden == "clave":
+        return _clave(cfg)
+    if args.orden == "pase":
+        return _pase(cfg, args.app, args.en, args.variable, args.nuevo)
     if args.escuchar:
         host, _, puerto = args.escuchar.rpartition(":")
         cfg.host, cfg.puerto = host or cfg.host, int(puerto)
@@ -209,8 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     almacen = Almacen(rutas.base_de_datos())
     if args.orden == "resumen":
         return _resumen(cfg, almacen)
-    if not rutas.fichero_clave().exists():
-        print("Aún no hay clave: créala con «python3 -m timon clave» o desde la web abierta en este equipo.")
+    if not Cerradura(rutas.fichero_clave(), cfg.clave_centinela).puesta:
+        print("Aún no hay contraseña: créala con «python3 -m timon clave» o desde la web abierta en este equipo.")
     time.tzset()
     return _servir(cfg, almacen)
 

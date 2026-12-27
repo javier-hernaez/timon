@@ -7,12 +7,17 @@ Usa las fuentes de la demo, así que no toca Docker, git ni systemd.
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
+import socket
+import struct
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 CLAVE_CLAUDE = "otra-clave-larga-solo-para-claude"
 
@@ -25,7 +30,7 @@ class Web(unittest.TestCase):
         os.environ["TIMON_DATOS"] = str(Path(cls.tmp.name) / "datos")
         from timon import config, rutas
         from timon.almacen import Almacen
-        from timon.demo import fuentes_demo
+        from timon.demo import EquipoDemo, fuentes_demo
         from timon.nucleo import Timon
         from timon.seguridad import guardar_clave
         from timon.web import servidor
@@ -36,7 +41,7 @@ class Web(unittest.TestCase):
         almacen = Almacen(rutas.base_de_datos())
         # Sin la orden claude de verdad: aquí solo se prueba la API, no se lanza nada.
         cls.timon = Timon(config.desde_dict({"general": {"github": False}, "claude": {"orden": "/bin/true"}}), almacen,
-                          fuentes=fuentes_demo(almacen), escuchar_docker=False)
+                          fuentes=fuentes_demo(almacen), equipo=EquipoDemo())
         for nombre in cls.timon.planificador.fuentes:
             cls.timon.planificador._ejecutar(nombre)
         cls.http = servidor.crear(cls.timon, "127.0.0.1", 0)
@@ -63,9 +68,14 @@ class Web(unittest.TestCase):
             todas["Content-Type"] = "application/json"
         conexion.request(metodo, ruta, body=datos, headers=todas)
         respuesta = conexion.getresponse()
-        resultado = (respuesta.status, {k.lower(): v for k, v in respuesta.getheaders()}, respuesta.read())
+        # Una cabecera repetida (dos cookies) sale en varias líneas, en el orden en que llega.
+        recibidas: dict[str, str] = {}
+        for clave, valor in respuesta.getheaders():
+            clave = clave.lower()
+            recibidas[clave] = f"{recibidas[clave]}\n{valor}" if clave in recibidas else valor
+        contenido = respuesta.read()
         conexion.close()
-        return resultado
+        return respuesta.status, recibidas, contenido
 
     def entrar(self) -> str:
         estado, cabeceras, _ = self.pedir("POST", "/api/entrar", {"clave": "clave-de-prueba"})
@@ -74,10 +84,15 @@ class Web(unittest.TestCase):
         self.assertIn("SameSite=Strict", cabeceras["set-cookie"])
         return cabeceras["set-cookie"].split(";")[0]
 
-    def test_salud_avisa_si_el_panel_se_para(self) -> None:
-        import time
-        from unittest import mock
+    def test_un_navegador_que_corta_no_deja_traza(self) -> None:
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as salida:
+            conexion = socket.create_connection(("127.0.0.1", self.puerto))
+            conexion.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # cerrar de golpe, sin despedirse
+            conexion.close()
+            time.sleep(0.3)
+        self.assertEqual(salida.getvalue(), "")
 
+    def test_salud_avisa_si_el_panel_se_para(self) -> None:
         def salud() -> tuple[int, dict]:
             estado, _, cuerpo = self.pedir("GET", "/salud")
             return estado, json.loads(cuerpo)
@@ -137,7 +152,7 @@ class Web(unittest.TestCase):
             series = json.loads(cuerpo)["contenedores"]["tienda-app-1"]
             self.assertEqual(len(series["cpu"]), len(series["memoria"]))
         vivas = json.loads(self.pedir("GET", "/api/metricas", cookie=cookie)[2])["vivas"]
-        self.assertEqual(vivas["contenedores"]["tienda-app-1"]["limite"], 512 * 1024**2)
+        self.assertEqual(vivas["contenedores"]["tienda-app-1"]["limite"], 768 * 1024**2)
 
     def test_sin_cabecera_x_timon_o_de_otro_origen(self) -> None:
         cookie = self.entrar()

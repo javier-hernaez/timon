@@ -1,151 +1,125 @@
-// Filas de contenedores, servicios y comprobaciones (se usan en Servicios y en el detalle de cada app).
+// Contenedores, servicios, comprobaciones y accesos: cada uno en una línea, con lo que se puede hacer con él.
 import { html } from "../preact.js";
-import { Icono } from "../iconos.js";
+import { useEstado } from "../almacen.js";
+import { Enlace, rutaApp } from "../rutas.js";
 import { abrirRegistros, accionContenedor, accionUnidad } from "./acciones.js";
-import { Barras, Chip, Menu, OpcionMenu, Punto, Tiempo, copiar } from "./comun.js";
-import { bytes, dentroDe, duracion, fecha, hace, porcentaje } from "../formato.js";
-import { estado } from "../almacen.js";
+import { BotonMenu, IconoApp, Situacion, copiar } from "./comun.js";
+import { BarrasDia, Grafica, Medidor } from "./graficas.js";
+import { FIJO, bytes, dentroDe, duracion, hace, plural, porcentaje } from "../formato.js";
 
-export function estadoContenedor(c) {
+const desdeHace = (ts) => duracion(Date.now() / 1000 - ts);
+
+function estadoContenedor(c) {
   if (c.estado === "running") {
-    if (c.salud === "unhealthy") return { punto: "caido", texto: "No pasa la comprobación de salud" };
-    if (c.salud === "starting") return { punto: "aviso", texto: "Arrancando" };
-    return { punto: "ok", texto: `En marcha desde hace ${duracion(Date.now() / 1000 - c.iniciado)}` };
+    if (c.salud === "unhealthy") return { nivel: "critico", texto: "No pasa su comprobación de salud" };
+    if (c.salud === "starting") return { nivel: "aviso", texto: "Arrancando" };
+    return { texto: `Lleva ${desdeHace(c.iniciado)} en marcha` };
   }
-  if (c.estado === "restarting") return { punto: "caido", texto: "Reiniciándose sin parar" };
-  if (c.estado === "paused") return { punto: "aviso", texto: "En pausa" };
-  const codigo = c.codigo_salida ? ` con código ${c.codigo_salida}` : "";
-  const deberia = c.proyecto && c.politica !== "no";
-  return { punto: deberia ? "caido" : "sin_vigilar", texto: `Parado${codigo} ${c.terminado ? hace(c.terminado) : ""}`.trim() };
+  if (c.estado === "restarting") return { nivel: "critico", texto: "Se reinicia sin parar" };
+  if (c.estado === "paused") return { nivel: "aviso", texto: "En pausa" };
+  const texto = `Parado${c.codigo_salida ? ` con código ${c.codigo_salida}` : ""}${c.terminado ? ` ${hace(c.terminado)}` : ""}`;
+  return { nivel: c.proyecto && c.politica !== "no" && !c.una_vez ? "critico" : null, texto };
 }
 
-// «120 MB, 0,4 % de CPU». La CPU es de todo el equipo, no de un núcleo.
-export function textoConsumo(nombre) {
-  const c = estado.metricas?.contenedores?.[nombre];
-  if (!c) return "";
-  return `${bytes(c.memoria)}${c.cpu != null ? `, ${porcentaje(c.cpu, 1)} de CPU` : ""}`;
-}
+// Las que se usan por su identificador no tienen nombre que enseñar.
+const nombreImagen = (imagen) => (/^(sha256:)?[0-9a-f]{12,64}$/.test(imagen || "") ? `imagen sin nombre (${imagen.replace("sha256:", "").slice(0, 12)})` : imagen);
 
-function ordenActualizar(c) {
-  return `cd ${c.carpeta} && docker compose pull ${c.servicio} && docker compose up -d ${c.servicio}`;
-}
+// Si Compose lo ha perdido de vista hay que quitarlo antes, o fallará al encontrar el nombre cogido.
+const ordenActualizar = (c) => `cd ${c.carpeta} && docker compose pull ${c.servicio} && ${c.perdido ? `docker rm -f ${c.nombre} && ` : ""}docker compose up -d ${c.servicio}`;
 
-export function FilaContenedor({ contenedor: c, conApp = false }) {
-  const e = estadoContenedor(c);
-  const desfasado = Object.values(estado.datos?.compose || {}).some((p) => p.desfasados.includes(c.nombre));
-  const nueva = (estado.datos?.imagenes || []).find((i) => i.viejos.includes(c.nombre));
-  const consumo = c.estado === "running" ? textoConsumo(c.nombre) : "";
-  const app = conApp ? estado.datos?.apps?.find((a) => a.contenedores.includes(c.nombre)) : null;
-  return html`<div class="fila fila-contenedor">
-    <div class="fila__principal">
-      <${Punto} estado=${e.punto} etiqueta=${e.texto} />
-      <div style=${{ minWidth: 0 }}>
-        <div class="fila__nombre">${c.nombre}</div>
-        <div class="fila__sub">${app ? app.nombre + ", " : ""}${c.imagen}</div>
-      </div>
+// En la página de una app basta con lo que gasta ahora. Fuera de ella va `app` (o null si no es de ninguna) y su `serie` de memoria en ese `periodo`.
+export function FilaContenedor({ contenedor: c, app, serie, periodo }) {
+  const { metricas, datos } = useEstado();
+  const { nivel, texto } = estadoContenedor(c);
+  const gasto = metricas?.contenedores?.[c.nombre];
+  const lleno = gasto?.limite ? (100 * gasto.memoria) / gasto.limite : null;
+  const nueva = (datos.imagenes || []).find((i) => i.viejos.includes(c.nombre));
+  const desfasado = Object.values(datos.compose || {}).some((p) => p.desfasados.includes(c.nombre));
+  const notas = [
+    c.reinicios > 0 && plural(c.reinicios, "reinicio"),
+    desfasado && "cambios del compose sin aplicar",
+    c.perdido && "Compose no lo reconoce",
+    nueva && (c.watchtower ? "hay imagen nueva; la pondrá Watchtower" : "hay imagen nueva"),
+  ].filter(Boolean);
+  const enMarcha = c.estado === "running";
+  return html`<li class=${`fila fila--contenedor ${app === undefined ? "" : "fila--con-icono"}`}>
+    ${app === null && html`<${IconoApp} tam="s" otro="contenedor" />`}
+    ${app && html`<${Enlace} a=${rutaApp(app.id)} class="fila__icono" aria-label=${app.nombre} title=${app.nombre}><${IconoApp} app=${app} tam="s" /><//>`}
+    <div class="fila__texto">
+      <p class="fila__nombre">${c.nombre}</p>
+      <p class="nota nota--una" title=${c.imagen}>${nombreImagen(c.imagen)}</p>
     </div>
-    <div class="fila__sub apilable">${e.texto}${c.reinicios ? `, ${c.reinicios} reinicios` : ""}
-      ${consumo && html`<div class="numeros">${consumo}</div>`}</div>
-    <div class="chips ocultable">
-      ${c.salud === "healthy" && html`<${Chip} tono="ok">sano<//>`}
-      ${c.revision && html`<${Chip} titulo=${`Imagen construida desde ${c.revision}`}>${c.revision.slice(0, 7)}<//>`}
-      ${desfasado && html`<${Chip} tono="aviso" titulo="El docker-compose.yml ha cambiado y este contenedor no">compose sin aplicar<//>`}
-      ${nueva && html`<${Chip} tono=${c.watchtower ? "" : "info"} titulo=${`Hay una versión más nueva de ${nueva.imagen.split("@")[0]}. ${c.watchtower ? "La aplicará Watchtower." : "Se vio " + hace(nueva.desde) + "."}`}>imagen nueva<//>`}
-      ${c.puertos.filter((p) => p.ip !== "::").slice(0, 2).map((p) => html`<${Chip} key=${p.publico} titulo=${`${p.ip}:${p.publico} → ${p.privado}`}>:${p.publico}<//>`)}
-      ${c.watchtower && html`<${Chip} titulo="Watchtower lo actualiza solo">auto<//>`}
+    <div class="fila__estado"><${Situacion} nivel=${nivel}>${texto}<//>${notas.length > 0 && html`<p class="nota">${notas.join(", ")}</p>`}</div>
+    <div class="fila__gasto">${gasto && enMarcha && html`<div>
+      <p><span class="numeros">${bytes(gasto.memoria)}</span>${gasto.cpu != null && html`<span class="nota numeros">${porcentaje(gasto.cpu, 1)} de CPU</span>`}</p>
+      ${lleno !== null && html`${!periodo && html`<${Medidor} valor=${lleno} tono=${lleno >= 90 ? "aviso" : ""} />`}<p class="nota">${porcentaje(lleno)} de ${bytes(gasto.limite)}</p>`}</div>`}
+      ${serie && enMarcha && html`<${Grafica} mini puntos=${serie} desde=${periodo.desde} hasta=${periodo.hasta} max=${gasto?.limite || 1.6 * Math.max(1, ...serie.map((p) => p.v || 0))} formato=${bytes} etiqueta=${`Memoria de ${c.nombre}`} />`}
     </div>
-    <div class="fila__fin">
-      <button type="button" class="boton boton--pequeno" onClick=${() => abrirRegistros({ contenedor: c.nombre })}><${Icono} nombre="registros" /><span class="ocultable">Registros</span></button>
-      <${Menu} etiqueta=${`Acciones de ${c.nombre}`}>
-        ${c.estado === "running"
-          ? html`<${OpcionMenu} icono="reiniciar" onClick=${() => accionContenedor(c.nombre, "reiniciar")}>Reiniciar<//>
-                 <${OpcionMenu} icono="parar" peligro onClick=${() => accionContenedor(c.nombre, "parar")}>Parar<//>`
-          : html`<${OpcionMenu} icono="arrancar" onClick=${() => accionContenedor(c.nombre, "arrancar")}>Arrancar<//>`}
-        ${nueva && !nueva.imagen.includes("@") && c.proyecto && c.servicio && html`<${OpcionMenu} icono="copiar" onClick=${() => copiar(ordenActualizar(c))}>Copiar orden para actualizar<//>`}
-        ${c.estado !== "running" && !c.proyecto && html`<${OpcionMenu} icono="papelera" peligro onClick=${() => accionContenedor(c.nombre, "eliminar")}>Eliminar<//>`}
-      <//>
+    <div class="fila__acciones">
+      <button type="button" class="boton" onClick=${() => abrirRegistros({ contenedor: c.nombre })}>Registros</button>
+      <${BotonMenu} etiqueta=${`Más opciones de ${c.nombre}`} opciones=${() => [
+        enMarcha && { texto: "Reiniciar", icono: "reiniciar", hacer: () => accionContenedor(c.nombre, "reiniciar") },
+        !enMarcha && { texto: "Arrancar", icono: "arrancar", hacer: () => accionContenedor(c.nombre, "arrancar") },
+        nueva && !nueva.imagen.includes("@") && c.proyecto && c.servicio && { texto: "Copiar la orden para actualizarlo", icono: "copiar", hacer: () => copiar(ordenActualizar(c)) },
+        null,
+        enMarcha && { texto: "Parar", icono: "parar", peligro: true, hacer: () => accionContenedor(c.nombre, "parar") },
+        !enMarcha && !c.proyecto && { texto: "Eliminar", icono: "papelera", peligro: true, hacer: () => accionContenedor(c.nombre, "eliminar") },
+      ]} />
     </div>
-  </div>`;
+  </li>`;
 }
 
-export function estadoUnidad(u) {
-  const timer = u.nombre.endsWith(".timer");
-  if (u.activo === "failed") return { punto: "caido", texto: "Ha fallado" };
-  if (timer) {
-    if (u.activo !== "active") return { punto: "aviso", texto: "Desactivada" };
-    const ultima = u.ultima ? `última ${hace(u.ultima)}${u.ultimo_resultado && u.ultimo_resultado !== "success" ? " (falló)" : ""}` : "aún no se ha ejecutado";
-    return { punto: u.ultimo_resultado && u.ultimo_resultado !== "success" ? "caido" : "ok", texto: `Próxima ${dentroDe(u.siguiente)}, ${ultima}` };
+function estadoUnidad(u) {
+  if (u.activo === "failed") return { nivel: "critico", texto: "Ha fallado" };
+  if (u.nombre.endsWith(".timer")) {
+    if (u.activo !== "active") return { nivel: "aviso", texto: "Desactivada" };
+    const fallo = u.ultimo_resultado && u.ultimo_resultado !== "success";
+    return { nivel: fallo ? "critico" : null, texto: `${dentroDe(u.siguiente).replace(/^d/, "D").replace(/^a/, "A")}; la última, ${u.ultima ? hace(u.ultima) : "todavía ninguna"}${fallo ? ", falló" : ""}` };
   }
-  if (u.activo === "active") return { punto: "ok", texto: `En marcha desde hace ${duracion(Date.now() / 1000 - (u.desde || 0))}` };
-  if (u.programada) return { punto: "sin_vigilar", texto: u.fin_ejecucion ? `Se ejecutó ${hace(u.fin_ejecucion)}${u.resultado !== "success" ? " y falló" : ""}` : "Se ejecuta con su programación" };
-  return { punto: u.habilitada === "enabled" ? "caido" : "sin_vigilar", texto: "Parado" };
+  if (u.activo === "active") return { texto: `Lleva ${desdeHace(u.desde || 0)} en marcha` };
+  if (u.programada) return { nivel: u.resultado === "success" ? null : "critico", texto: u.fin_ejecucion ? `Se ejecutó ${hace(u.fin_ejecucion)}${u.resultado !== "success" ? " y falló" : ""}` : "Se ejecuta cuando le toca" };
+  return { nivel: u.habilitada === "enabled" ? "critico" : null, texto: "Parado" };
 }
 
 export function FilaUnidad({ unidad: u }) {
-  const e = estadoUnidad(u);
-  return html`<div class="fila fila-unidad">
-    <div class="fila__principal">
-      <${Punto} estado=${e.punto} etiqueta=${e.texto} />
-      <div style=${{ minWidth: 0 }}>
-        <div class="fila__nombre">${u.nombre}</div>
-        <div class="fila__sub">${u.descripcion}</div>
-      </div>
+  const { datos } = useEstado();
+  const { nivel, texto } = estadoUnidad(u);
+  const timer = u.nombre.endsWith(".timer");
+  const destino = timer ? u.activa || u.activa_a || u.nombre.replace(".timer", ".service") : u.nombre;
+  // De una tarea interesa lo que escribió el servicio que lanza, no el temporizador.
+  const deQuien = datos.unidades.some((x) => x.nombre === destino && x.usuario === u.usuario) ? destino : u.nombre;
+  return html`<li class="fila fila--unidad">
+    <div class="fila__texto"><p class="fila__nombre">${u.nombre}</p><p class="nota nota--una">${u.descripcion}</p></div>
+    <div class="fila__estado"><${Situacion} nivel=${nivel}>${texto}<//>
+      ${(u.memoria || u.reinicios > 0) && html`<p class="nota">${[u.memoria && bytes(u.memoria), u.reinicios > 0 && plural(u.reinicios, "reinicio")].filter(Boolean).join(", ")}</p>`}</div>
+    <div class="fila__acciones">
+      <button type="button" class="boton" onClick=${() => abrirRegistros({ unidad: deQuien, usuario: u.usuario })}>Registros</button>
+      ${u.usuario ? html`<${BotonMenu} etiqueta=${`Más opciones de ${u.nombre}`} opciones=${() => timer || u.programada
+        ? [{ texto: "Ejecutar ahora", icono: "arrancar", hacer: () => accionUnidad(destino, "arrancar") }]
+        : u.activo === "active"
+          ? [{ texto: "Reiniciar", icono: "reiniciar", hacer: () => accionUnidad(u.nombre, "reiniciar") }, null, { texto: "Parar", icono: "parar", peligro: true, hacer: () => accionUnidad(u.nombre, "parar") }]
+          : [{ texto: "Arrancar", icono: "arrancar", hacer: () => accionUnidad(u.nombre, "arrancar") }]} />`
+        : html`<span class="hueco-menu"></span>`}
     </div>
-    <div class="fila__sub apilable">${e.texto}</div>
-    <div class="chips ocultable">
-      <${Chip}>${u.usuario ? "usuario" : "sistema"}<//>
-      ${u.memoria ? html`<${Chip} titulo="Memoria en uso">${bytes(u.memoria)}<//>` : null}
-      ${u.reinicios ? html`<${Chip} tono="aviso">${u.reinicios} reinicios<//>` : null}
-    </div>
-    <div class="fila__fin">
-      <button type="button" class="boton boton--pequeno" onClick=${() => abrirRegistros({ unidad: u.programada ? u.nombre : u.nombre, usuario: u.usuario })}><${Icono} nombre="registros" /><span class="ocultable">Registros</span></button>
-      ${u.usuario && html`<${Menu} etiqueta=${`Acciones de ${u.nombre}`}>
-        ${u.nombre.endsWith(".timer")
-          ? html`<${OpcionMenu} icono="arrancar" onClick=${() => accionUnidad(u.activa_a || u.nombre.replace(".timer", ".service"), "arrancar")}>Ejecutar ahora<//>`
-          : u.activo === "active"
-            ? html`<${OpcionMenu} icono="reiniciar" onClick=${() => accionUnidad(u.nombre, "reiniciar")}>Reiniciar<//>
-                   <${OpcionMenu} icono="parar" peligro onClick=${() => accionUnidad(u.nombre, "parar")}>Parar<//>`
-            : html`<${OpcionMenu} icono="arrancar" onClick=${() => accionUnidad(u.nombre, "arrancar")}>${u.programada ? "Ejecutar ahora" : "Arrancar"}<//>`}
-      <//>`}
-    </div>
-  </div>`;
+  </li>`;
 }
 
 export function FilaComprobacion({ comprobacion: c }) {
   const caida = Boolean(c.incidente);
-  const punto = caida ? "caido" : c.ok ? "ok" : "aviso";
-  return html`<div class="fila fila-comprobacion">
-    <div class="fila__principal">
-      <${Punto} estado=${punto} />
-      <div style=${{ minWidth: 0 }}>
-        <div class="fila__nombre">${c.nombre}</div>
-        <div class=${`fila__sub ${caida ? "texto-critico" : ""}`}>
-          ${caida ? `Caída desde hace ${duracion(Date.now() / 1000 - c.incidente.inicio)}: ${c.incidente.detalle || c.detalle}` : `${c.detalle}${c.ms != null ? ` en ${c.ms} ms` : ""}`}
-        </div>
-      </div>
+  return html`<li class="fila fila--comprobacion">
+    <div class="fila__texto">
+      <p class="fila__nombre">${c.nombre[0].toUpperCase() + c.nombre.slice(1)}</p>
+      ${caida ? html`<${Situacion} nivel="critico">Falla desde hace ${desdeHace(c.incidente.inicio)}: ${c.incidente.detalle || c.detalle}<//>`
+        : html`<p class="nota">${c.detalle}${c.ms != null ? ` en ${c.ms}${FIJO}ms` : ""}</p>`}
     </div>
-    <${Barras} barras=${c.barras} fina />
-  </div>`;
+    <${BarrasDia} barras=${c.barras} />
+  </li>`;
 }
 
-export function Publico({ sondeo }) {
-  if (!sondeo) return null;
-  const texto = (s) => s.estado === "ok" ? `${s.detalle}, ${s.ms} ms` : s.estado === "bloqueado" ? "Bloqueado por el operador" : s.detalle;
-  const tono = (s) => s.estado === "ok" ? "ok" : s.estado === "bloqueado" ? "aviso" : s.estado === "sin_dns" ? "" : "caido";
-  return html`<div class="lista">
-    ${["ipv4", "ipv6"].map((familia) => html`<div class="fila" key=${familia} style=${{ gridTemplateColumns: "minmax(0, 1fr) auto" }}>
-      <div class="fila__principal">
-        <${Punto} estado=${tono(sondeo[familia]) || "sin_vigilar"} />
-        <div style=${{ minWidth: 0 }}>
-          <div class="fila__nombre">Por ${familia === "ipv4" ? "IPv4" : "IPv6"}</div>
-          <div class="fila__sub">${texto(sondeo[familia])}${sondeo[familia].ip ? ` (${sondeo[familia].ip})` : ""}</div>
-        </div>
-      </div>
-      <span class="seccion__nota"><${Tiempo} ts=${sondeo.ts} /></span>
-    </div>`)}
-  </div>`;
-}
+const TEXTO_SONDEO = { bloqueado: "Bloqueada por el operador", sin_dns: "Sin dirección de este tipo" };
 
-export function textoFecha(ts) {
-  return ts ? fecha(ts) : "nunca";
+export function textoSondeo(s) {
+  if (!s) return { texto: "Sin probar" };
+  if (s.estado === "ok") return { texto: `Responde en ${s.ms}${FIJO}ms` };
+  return { nivel: s.estado === "bloqueado" ? "aviso" : s.estado === "sin_dns" ? null : "critico", texto: TEXTO_SONDEO[s.estado] || s.detalle };
 }

@@ -1,23 +1,43 @@
 # Timón
 
-Un solo sitio desde el que llevar un servidor propio y los proyectos que viven
-en él: qué está caído, qué falta por commitear o por subir, qué PR esperan, si
-el CI está en rojo, si la última copia se hizo, cuánto disco queda y cuándo se
-fue la luz. Y, desde el mismo sitio, abrir cualquier app, leer sus registros o
-reiniciarla.
+La portada de un servidor propio: todas tus apps a un toque, ya con la sesión
+iniciada, y debajo cómo está la máquina que las mueve. Desde el mismo sitio ves
+qué se ha caído, qué falta por subir, qué PR esperan o si la última copia se
+hizo, y lo arreglas: leer los registros, reiniciar, ver los cambios de un repo.
 
-![Inicio de Timón](docs/inicio.png)
-
-La portada lo resume en una frase («Todo en orden.», «Hay 2 problemas ahora
-mismo.») y debajo pone **lo que te toca**: una lista ordenada por gravedad en
-la que cada aviso trae los botones que hacen falta para resolverlo (ver los
-registros, reiniciar, ver los cambios del repo, abrir el PR, copiar la orden).
-Lo menor queda plegado. Cualquier aviso se puede silenciar una hora, hasta
-mañana, una semana o hasta que cambie, o convertirse en pendiente.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/inicio-noche.png">
+  <img src="docs/inicio.png" alt="Inicio de Timón: las apps arriba, lo pendiente a un lado y el servidor debajo de la línea de agua">
+</picture>
 
 Está escrito solo con la biblioteca estándar de Python (3.11 o posterior) y
 una web sin paso de compilación (Preact y htm, incluidos en el repo). No hay
 nada que instalar.
+
+## Las apps
+
+Timón las descubre solo y las pone en el inicio con el icono que declara su
+propia web.
+
+- **Se abren sin volver a escribir una contraseña.** Timón le entrega a la app
+  un pase firmado, que vale un minuto y una sola vez, y la app abre su sesión.
+  [Cómo funciona y qué hay que añadir a la app](docs/pases.md): unas cuarenta
+  líneas. Las que no saben de pases se abren igual y piden la suya.
+- **Con el teclado**, `Ctrl K`, tres letras e Intro. Perdona alguna errata.
+- **En el orden que quieras.** Se arrastran para ordenarlas y las que no usas
+  se quitan del inicio. Con el botón derecho, o dejando el dedo encima: sus
+  detalles, sus registros o reiniciarla.
+- Si una se ha caído, lo pone en su ficha. Si solo escucha en el servidor,
+  también, en vez de abrir una página que no va a cargar.
+
+Encima de las apps, una frase con lo que importa ahora: «Todo funciona» o
+«Tienda no responde». A su lado, lo **pendiente**: una lista por gravedad en la
+que cada aviso trae lo que hace falta para resolverlo (ver los registros,
+reiniciar, ver los cambios, abrir el PR, copiar la orden). Un aviso se puede
+silenciar una hora, hasta mañana, una semana o hasta que cambie.
+
+La línea que separa las apps del servidor es la CPU de las últimas 24 horas,
+con una boya donde hubo un incidente.
 
 ## Qué mira
 
@@ -28,10 +48,10 @@ nada que instalar.
   servicios, su repo, su CI y sus comprobaciones.
 - **Código.** Por cada repo: ficheros sin commitear (y desde cuándo), commits
   sin subir y por bajar, ramas que solo existen en local o cuyo remoto ya se
-  borró, stash, worktrees, fusiones o rebases a medias y, con Git Flow, lo que
-  hay en `develop` sin publicar. Se pueden ver los diffs de cada fichero y de
-  cada commit. Cada media hora hace `git fetch` en segundo plano; nunca toca
-  el árbol de trabajo ni toma el índice (`GIT_OPTIONAL_LOCKS=0`).
+  borró, stash, worktrees olvidados, fusiones o rebases a medias y, con Git
+  Flow, lo que hay en `develop` sin publicar. Se pueden ver los diffs de cada
+  fichero y de cada commit. Cada media hora hace `git fetch` en segundo plano;
+  nunca toca el árbol de trabajo ni toma el índice (`GIT_OPTIONAL_LOCKS=0`).
 - **GitHub**, a través de la sesión que ya tenga `gh`: PR abiertos (los de
   Dependabot aparte), el estado del CI en la rama principal y en `develop`,
   qué paso ha fallado, y las notificaciones sin leer.
@@ -39,7 +59,9 @@ nada que instalar.
   `org.opencontainers.image.revision`, Timón sabe qué commit está desplegado y
   cuántos de la rama principal faltan. También detecta cuándo un
   `docker-compose.yml` ha cambiado y sus contenedores siguen con la
-  configuración anterior (Watchtower actualiza la imagen, no el compose).
+  configuración anterior (Watchtower actualiza la imagen, no el compose), y
+  cuándo Compose ha dejado de reconocer un contenedor suyo, que es lo que hace
+  fallar el siguiente `docker compose up`.
 - **Imágenes.** Cada 6 horas pregunta al registro de cada imagen (Docker Hub,
   GHCR…) si la etiqueta ya apunta a otra más nueva y dice qué contenedores se
   han quedado atrás. No usa ninguna cuenta ni descarga nada, y las imágenes
@@ -47,6 +69,8 @@ nada que instalar.
 - **Caídas.** Lee la base de datos de Centinela (no repite sus comprobaciones)
   y además mira Docker en directo por su flujo de eventos, las unidades de
   systemd que fallan y las tareas programadas cuya última ejecución salió mal.
+  Los servicios que trae la distribución para la sesión de escritorio no
+  cuentan como caídas: si fallan, van juntos en un aviso que puede esperar.
 - **Acceso desde internet**, por IPv4 y por IPv6 por separado. Algunos
   operadores bloquean IP de Cloudflare solo por IPv4 en días de partido; el
   servidor no lo nota porque sale por IPv6. Timón lo detecta por el
@@ -60,23 +84,26 @@ nada que instalar.
 - **Copias.** El resultado de la última copia y de la última prueba de
   restauración, leídos de un `estado.json`.
 
-Todo lo que pasa queda en la **bitácora**: caídas y recuperaciones, contenedores
-que se reinician o se actualizan a una imagen nueva, commits, PR, CI que se
-pone en rojo, copias hechas, arranques del servidor.
+Todo lo que pasa queda en la **bitácora**: caídas y recuperaciones, apps que se
+actualizan o se reinician, commits, PR, CI que se pone en rojo, copias hechas,
+arranques del servidor. Cada cosa es una línea, y los contenedores de usar y
+tirar no salen.
 
-![Detalle de una app](docs/app.png)
+![La página de una app, con todo lo suyo](docs/app.png)
 
 Los **registros** de cualquier contenedor o servicio se abren sin salir de la
 página: con filtro, solo los errores, en directo, o los de todos los
 contenedores de una app mezclados por hora.
 
-## Pendientes
+![La página del servidor](docs/servidor.png)
 
-Una lista de cosas por hacer que entiende castellano: «Subir la app a GitHub
-#tienda !alta mañana» crea el pendiente para la app Tienda, importante, con
-fecha de mañana. Entiende `hoy`, `mañana`, `pasado mañana`, `el viernes`,
-`15/12`, `en 3 días` y `la semana que viene`. Los vencidos y los de hoy salen
-en la portada. Cada app tiene además sus notas.
+## Apuntar cosas
+
+En Pendientes, junto a los avisos, puedes apuntar lo tuyo escribiendo como
+hablas: «Subir la app a GitHub #tienda !alta mañana» lo apunta para la app
+Tienda, importante, con fecha de mañana. Entiende `hoy`, `mañana`, `pasado
+mañana`, `el viernes`, `15/12`, `en 3 días` y `la semana que viene`. Lo vencido
+y lo de hoy sale en el inicio. Cada app tiene además sus notas.
 
 ## Pedir a Claude
 
@@ -105,13 +132,13 @@ Timón se reinicia, el trabajo sigue y Timón lo retoma al arrancar.
 
 ```sh
 git clone https://github.com/javier-hernaez/timon.git && cd timon
-python3 -m timon clave      # la clave para entrar
+python3 -m timon clave      # la contraseña para entrar
 deploy/instalar.sh          # servicio systemd de usuario, en http://127.0.0.1:8040/
 python3 -m timon clave-claude --generar   # opcional: para encargar trabajos a Claude
 ```
 
-`python3 -m timon sesiones` lista las sesiones abiertas y `--cerrar` las cierra
-todas.
+Si ya usas Centinela, no hace falta otra contraseña: con `clave_de_centinela =
+true` en la configuración se entra con la suya.
 
 Timón corre fuera de Docker a propósito: necesita ver los repos, el socket de
 Docker, systemd y el diario del sistema, y tiene que seguir en pie aunque
@@ -120,11 +147,14 @@ Docker se caiga. Tu usuario tiene que estar en el grupo `docker`.
 Para verlo sin tocar nada real:
 
 ```sh
-python3 -m timon demo       # http://127.0.0.1:8041/, clave timon-demo-1 (y timon-demo-claude-1)
+python3 -m timon demo       # http://127.0.0.1:8041/, contraseña timon-demo-1 (y timon-demo-claude-1)
 ```
 
-`python3 -m timon resumen` hace una pasada por todo e imprime lo que te toca
-en la terminal.
+Todo lo que se ve ahí es inventado y ninguno de sus botones toca tu equipo.
+
+En la terminal, `python3 -m timon resumen` hace una pasada por todo e imprime
+lo pendiente, y `python3 -m timon sesiones` lista las sesiones abiertas (con
+`--cerrar`, las cierra todas).
 
 ## Configuración
 
@@ -135,12 +165,13 @@ descubrir:
 ```toml
 [general]
 proyectos = "~/proyectos"          # una carpeta por repo
-centinela_url = "https://centinela.ejemplo.com"
+dominios = ["timon.ejemplo.com"]   # si se entra por un túnel o un proxy
+clave_de_centinela = true          # se entra con la contraseña de Centinela
 
 [[app]]
 id = "tienda"                      # el de Centinela o el del proyecto de Compose
 url = "https://tienda.ejemplo.com"
-favorita = true
+pase = "/api/entrar/timon"         # la ruta que recibe el pase
 
 [[app]]
 id = "panel-router"                # una app que no está en ningún sitio
@@ -155,20 +186,26 @@ local = "http://192.168.1.1"
 | `proyectos` | `"~/work"` | carpeta con los repos |
 | `fetch_minutos` | `30` | cada cuánto se hace `git fetch`; `0` para no hacerlo |
 | `github` | `true` | consultar GitHub con `gh` |
+| `imagenes` | `true` | preguntar si hay imágenes nuevas |
 | `centinela` / `centinela_apps` | rutas de Centinela | de dónde leer sus comprobaciones |
+| `clave_de_centinela` | `false` | entrar con la contraseña de Centinela en vez de con una propia |
 | `copias` | `"~/.local/share/copias"` | carpeta con `estado.json` y `ultima-prueba.json` |
 | `unidades_sistema` | `[]` | servicios del sistema que vigilar además de los de Centinela |
 | `comprobar_publicos` | `true` | probar las webs públicas por IPv4 e IPv6 |
 
-En `[avisos]` se ajustan los umbrales: `disco` (85 %), `temperatura` (85 °C)
-y `cambios_horas` (24: a partir de ahí, los cambios sin commitear pasan de
-nota a aviso). En `[claude]`: `activo`, `carpeta`, `modelo`, `esfuerzo`,
-`minutos` (60), `desde_internet` (`false`) y `desbloqueo_minutos` (5; 0 para
-pedir la clave en cada encargo).
+Cada `[[app]]` puede llevar además `nombre`, `icono` (una dirección o un
+fichero, si no te gusta el que declara su web), `color`, `repo`, `docker`,
+`unidades` o `enlaces`.
+
+En `[avisos]` se ajustan los umbrales: `disco` (85 %), `temperatura` (85 °C) y
+`cambios_horas` (24: a partir de ahí, los cambios sin commitear pasan de nota a
+aviso). En `[claude]`: `activo`, `carpeta`, `modelo`, `esfuerzo`, `minutos`
+(60), `desde_internet` (`false`) y `desbloqueo_minutos` (5; 0 para pedir la
+clave en cada encargo).
 
 ## Seguridad
 
-Desde Timón se pueden reiniciar contenedores y servicios, así que:
+Desde Timón se abren tus apps y se reinician contenedores y servicios, así que:
 
 - Escucha solo en `127.0.0.1` y solo responde a sus nombres en la cabecera
   `Host` (`127.0.0.1`, `localhost` y los de `dominios`), así que una web
@@ -176,18 +213,27 @@ Desde Timón se pueden reiniciar contenedores y servicios, así que:
   rebinding*). Para entrar desde fuera, ponle delante un túnel o proxy con
   HTTPS (Cloudflare Tunnel, Caddy…) y añade su nombre a `dominios`; la cookie
   se marca `Secure` y se manda HSTS gracias a `X-Forwarded-Proto`.
-- Las claves se guardan con scrypt, en ficheros que solo puede leer tu usuario
-  (si alguien abre los permisos, Timón los vuelve a cerrar; si el fichero es de
-  otro usuario, no lo usa). La del panel necesita al menos 16 caracteres y no
-  ser predecible. Las sesiones son un token aleatorio en una cookie `HttpOnly` y
+- Las contraseñas se guardan con scrypt, en ficheros que solo puede leer tu
+  usuario (si alguien abre los permisos, Timón los vuelve a cerrar; si el
+  fichero es de otro usuario, no lo usa). La del panel necesita al menos 16
+  caracteres y no ser predecible. Con `clave_de_centinela`, Timón lee el
+  fichero de Centinela sin copiarlo. Centinela las admite más cortas, así que si
+  la suya es débil sale un aviso: abre todas tus apps.
+- Las sesiones son un token aleatorio en una cookie `HttpOnly` y
   `SameSite=Strict`; en la base de datos solo queda su SHA-256. Caducan tras 7
-  días sin usarse y, en cualquier caso, a los 30. Tras 5 intentos fallidos
-  desde una IP hay que esperar 15 minutos. Cada entrada, fallida o no, queda en
-  la bitácora con su IP.
+  días sin usarse y, en cualquier caso, a los 30, y se cierran todas al cambiar
+  la contraseña. En Ajustes se ven y se pueden cerrar las demás. Cada entrada,
+  fallida o no, queda en la bitácora con su IP.
+- Tras 5 intentos fallidos desde una red hay que esperar 15 minutos. Un equipo
+  en el que ya has entrado lleva su propia cuenta: nadie puede dejarte fuera a
+  base de fallar.
+- Los pases van firmados, con un secreto distinto para cada app, y nunca en la
+  dirección. Quien se haga con el secreto de una no puede entrar en las demás.
 - Toda petición que cambia algo exige una cabecera propia y el mismo origen, y
   la API no responde a peticiones lanzadas desde otras webs (`Sec-Fetch-Site`).
   La web se sirve con una CSP estricta (nada en línea ni de terceros, sin
-  marcos) y aislada de otros orígenes (COOP, COEP y CORP).
+  marcos) y aislada de otros orígenes (COOP, COEP y CORP). Los iconos de las
+  apps los descarga y los sirve Timón.
 - Encargar trabajo a Claude pide **su propia clave**, de al menos 20
   caracteres, muy difícil de adivinar y distinta de la del panel. Solo se crea
   en la terminal, así que quien robe una sesión no puede ponerla ni cambiarla.
@@ -207,15 +253,15 @@ Desde Timón se pueden reiniciar contenedores y servicios, así que:
 
 ## Uso diario
 
-- `Ctrl K` (o `/`) abre el buscador: apps, repos, registros de cualquier
+- `Ctrl K` (o `/`) abre o busca: apps, páginas, repos, registros de cualquier
   contenedor o servicio, y acciones. Si lo que escribes no coincide con nada,
-  lo crea como pendiente.
-- `g` y una letra salta de sección (`g c`, código; `g s`, servicios), `n`
-  crea un pendiente y `r` vuelve a comprobarlo todo.
-- La web se actualiza sola en cuanto cambia algo (eventos del servidor), sin
-  recargar. Con el aviso del navegador activado en Ajustes, avisa cuando algo
-  se cae aunque estés en otra pestaña.
-- En el móvil se instala como app desde «Añadir a pantalla de inicio».
+  lo apunta.
+- `g` y una letra salta de sección (`g c`, código; `g s`, servidor), `n` apunta
+  algo, `r` lo comprueba todo otra vez y `?` enseña la lista completa.
+- La web se actualiza sola en cuanto cambia algo, sin recargar. Con el aviso
+  activado en Ajustes, avisa cuando algo se cae aunque estés en otra pestaña.
+- En el móvil se instala desde «Añadir a pantalla de inicio». Las apps se abren
+  ahí mismo y con «atrás» se vuelve a Timón.
 
 <img src="docs/movil.png" alt="Timón en el móvil" width="300">
 
@@ -226,11 +272,13 @@ timon/
   fuentes/        una por origen de datos: git, docker, systemd, centinela, github, sistema…
   nucleo.py       planificador de las fuentes, estado compartido y lo derivado
   catalogo.py     junta lo descubierto en apps
-  atencion.py     convierte el estado en «lo que te toca»
+  atencion.py     convierte el estado en avisos, de más a menos grave
   bitacora.py     detecta lo que ha pasado comparando cada lectura con la anterior
   pendientes.py   tareas y la escritura rápida en castellano
   almacen.py      SQLite: pendientes, notas, bitácora, silencios, métricas, sesiones
-  seguridad.py    claves, sesiones, freno a los intentos y clave de Claude
+  seguridad.py    contraseñas, sesiones, freno a los intentos y clave de Claude
+  pases.py        firma los pases que abren las demás apps
+  equipo.py       lo que se hace en el equipo cuando se pide: registros, reiniciar, diffs
   web/            servidor HTTP, API, eventos en directo y la web (sin compilación)
   demo.py         datos inventados para la demo y las pruebas
 ```
@@ -244,6 +292,9 @@ recibe por SSE un aviso solo cuando cambia algo visible.
 python3 -m unittest discover -s tests -t .
 ```
 
-La fuente Bricolage Grotesque se distribuye con licencia OFL
-(`timon/web/estaticos/fuentes/OFL.txt`); Preact y htm, con licencia MIT y
-Apache 2.0.
+La web entera se prueba aparte, en Chromium y en WebKit, con ordenador y con
+móvil. Hace falta Docker; la orden está al principio de `tests/navegador.py`.
+
+La letra es B612, dibujada para las pantallas de las cabinas de Airbus, con
+licencia OFL (`timon/web/estaticos/fuentes/OFL.txt`). Preact y htm van con
+licencia MIT y Apache 2.0.

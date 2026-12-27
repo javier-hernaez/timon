@@ -4,12 +4,14 @@ import { useEffect, useState } from "./preact.js";
 const oyentes = new Set();
 
 export const estado = {
-  sesion: null,        // { autenticado, tiene_clave, local, version }
+  sesion: null,        // { autenticado, tiene_clave, clave_de_centinela, local, version }
   datos: null,         // /api/estado
-  metricas: null,      // métricas en vivo del servidor
+  metricas: null,      // medidas en vivo del servidor
+  historial: null,     // las de las últimas 24 horas
   preferencias: {},
-  conectado: false,
-  ruta: leerRuta(),
+  conectado: null,     // null hasta la primera conexión
+  sinConexionDesde: null,
+  ruta: null,
   tostadas: [],
   reloj: Date.now(),
 };
@@ -36,41 +38,16 @@ export function useEstado() {
   return estado;
 }
 
-// ---------------------------------------------------------------- rutas
-export function leerRuta() {
-  const url = new URL(location.href);
-  const partes = url.pathname.split("/").filter(Boolean);
-  return {
-    vista: partes[0] || "inicio",
-    encargo: partes[0] === "claude" && /^\d+$/.test(partes[1] || "") ? Number(partes[1]) : null,
-    app: url.searchParams.get("app"),
-    repo: url.searchParams.get("repo"),
-  };
-}
-
-export function ir(destino, { reemplazar = false } = {}) {
-  const url = new URL(destino, location.origin);
-  if (url.pathname + url.search === location.pathname + location.search) return;
-  history[reemplazar ? "replaceState" : "pushState"]({}, "", url.pathname + url.search);
-  cambiar({ ruta: leerRuta() });
-  if (!url.searchParams.has("app") && !url.searchParams.has("repo")) window.scrollTo({ top: 0 });
-}
-
-export function conParametro(nombre, valor) {
-  const url = new URL(location.href);
-  for (const otro of ["app", "repo"]) url.searchParams.delete(otro);
-  if (valor) url.searchParams.set(nombre, valor);
-  return url.pathname + url.search;
-}
-
-window.addEventListener("popstate", () => cambiar({ ruta: leerRuta() }));
-
 // ----------------------------------------------------------- peticiones
-export class ErrorApi extends Error {
+class ErrorApi extends Error {
   constructor(mensaje, estadoHttp) {
     super(mensaje);
     this.estado = estadoHttp;
   }
+}
+
+function sesionPerdida() {
+  cambiar({ sesion: { ...(estado.sesion || {}), autenticado: false } });
 }
 
 export async function api(ruta, { metodo = "GET", cuerpo, señal } = {}) {
@@ -87,11 +64,9 @@ export async function api(ruta, { metodo = "GET", cuerpo, señal } = {}) {
     respuesta = await fetch(ruta, opciones);
   } catch (error) {
     if (error.name === "AbortError") throw error;
-    throw new ErrorApi("No hay conexión con Timón.", 0);
+    throw new ErrorApi("No hay conexión con Timón. Comprueba tu red o prueba otra vez en un momento.", 0);
   }
-  if (respuesta.status === 401 && ruta !== "/api/entrar") {
-    cambiar({ sesion: { ...(estado.sesion || {}), autenticado: false } });
-  }
+  if (respuesta.status === 401 && ruta !== "/api/entrar") sesionPerdida();
   if (respuesta.status === 204 || respuesta.status === 304) return null;
   let datos = null;
   try {
@@ -99,16 +74,17 @@ export async function api(ruta, { metodo = "GET", cuerpo, señal } = {}) {
   } catch {
     datos = null;
   }
-  if (!respuesta.ok) throw new ErrorApi(datos?.error || `Error ${respuesta.status}`, respuesta.status);
+  if (!respuesta.ok) throw new ErrorApi(datos?.error || `Timón ha respondido con un error ${respuesta.status}.`, respuesta.status);
   return datos;
 }
 
-// ------------------------------------------------------------- tostadas
+// ------------------------------------------------------- avisos breves
 let siguienteTostada = 1;
 export function avisar(texto, { tono = "normal", duracion = 4200, accion } = {}) {
   const id = siguienteTostada++;
-  cambiar({ tostadas: [...estado.tostadas, { id, texto, tono, accion }].slice(-4) });
-  if (duracion) setTimeout(() => quitarTostada(id), duracion);
+  cambiar({ tostadas: [...estado.tostadas, { id, texto, tono, accion }].slice(-3) });
+  // Con un botón dentro hace falta más tiempo para llegar a pulsarlo.
+  if (duracion) setTimeout(() => quitarTostada(id), accion ? Math.max(duracion, 7000) : duracion);
   return id;
 }
 export function quitarTostada(id) {
@@ -130,10 +106,7 @@ export async function cargarEstado() {
       const cabeceras = { Accept: "application/json" };
       if (etiqueta && estado.datos) cabeceras["If-None-Match"] = etiqueta;
       const respuesta = await fetch("/api/estado", { headers: cabeceras, credentials: "same-origin" });
-      if (respuesta.status === 401) {
-        cambiar({ sesion: { ...(estado.sesion || {}), autenticado: false } });
-        return;
-      }
+      if (respuesta.status === 401) return sesionPerdida();
       if (respuesta.status === 304) return;
       if (respuesta.ok) {
         etiqueta = respuesta.headers.get("ETag");
@@ -160,17 +133,27 @@ export async function cargarClaude() {
   return datos;
 }
 
-export async function cargarMetricas(horas = 24) {
-  const datos = await api(`/api/metricas?horas=${horas}`);
+export async function cargarMetricas() {
+  const datos = await api("/api/metricas?horas=24");
   cambiar({ metricas: datos.vivas, historial: datos.historial });
   return datos;
 }
 
-// Avisos del navegador y tostadas cuando aparece algo grave nuevo.
+export async function comprobarTodo() {
+  await api("/api/actualizar", { metodo: "POST", cuerpo: {} });
+  avisar("Comprobando todo otra vez…");
+}
+
+// Lo que se acaba de parar o reiniciar desde aquí: que se note no es noticia.
+const tocados = new Map();
+export const anotarTocado = (nombre) => tocados.set(nombre, Date.now());
+const recienTocado = (aviso) => aviso.acciones.some((a) => Date.now() - (tocados.get(a.contenedor || a.unidad) || 0) < 60_000);
+
+// Aviso del navegador y mensaje breve cuando aparece algo grave nuevo.
 function avisarCambios(antes, despues) {
   if (!antes) return;
   const previos = new Set(antes.atencion.filter((a) => a.nivel === "critico").map((a) => a.id));
-  const nuevos = despues.atencion.filter((a) => a.nivel === "critico" && !previos.has(a.id));
+  const nuevos = despues.atencion.filter((a) => a.nivel === "critico" && !previos.has(a.id) && !recienTocado(a));
   for (const aviso of nuevos) {
     avisar(aviso.titulo, { tono: "critico", duracion: 8000 });
     if (estado.preferencias.notificaciones && "Notification" in window && Notification.permission === "granted" && document.hidden) {
@@ -191,23 +174,20 @@ export function conectar() {
   if (fuente) return;
   fuente = new EventSource("/api/eventos");
   fuente.addEventListener("hola", () => {
-    cambiar({ conectado: true });
+    cambiar({ conectado: true, sinConexionDesde: null });
     cargarEstado();
     cargarClaude().catch(() => {});
   });
   fuente.addEventListener("estado", () => cargarEstado());
-  fuente.addEventListener("metricas", (e) => cambiar({ metricas: JSON.parse(e.data) }));
+  fuente.addEventListener("metricas", (e) => cambiar({ metricas: JSON.parse(e.data), reloj: Date.now() }));
   fuente.addEventListener("claude", (e) => {
     const evento = JSON.parse(e.data);
     cambiar({ claude: { ...(estado.claude || {}), ...evento.resumen }, claudeEvento: evento });
   });
-  fuente.addEventListener("bitacora", (e) => {
-    const evento = JSON.parse(e.data);
-    cambiar({ ultimoEvento: evento });
-  });
+  fuente.addEventListener("bitacora", (e) => cambiar({ ultimoEvento: JSON.parse(e.data) }));
   fuente.onerror = () => {
-    cambiar({ conectado: false });
-    fuente.close();
+    cambiar({ conectado: false, sinConexionDesde: estado.sinConexionDesde || Date.now() });
+    fuente?.close();
     fuente = null;
     clearTimeout(reintento);
     reintento = setTimeout(async () => {
@@ -223,26 +203,31 @@ export function conectar() {
 }
 
 export function desconectar() {
-  if (fuente) fuente.close();
+  clearTimeout(reintento);
+  fuente?.close();
   fuente = null;
-  cambiar({ conectado: false });
+  cambiar({ conectado: null, sinConexionDesde: null });
 }
 
-// Red de seguridad: si los eventos fallan sin avisar, refrescamos cada minuto.
+// Red de seguridad: si los eventos fallan sin avisar, se refresca cada minuto; la gráfica del día, cada cinco.
+let minutos = 0;
 setInterval(() => {
   cambiar({ reloj: Date.now() });
-  if (estado.sesion?.autenticado && !document.hidden) cargarEstado();
+  if (!estado.sesion?.autenticado || document.hidden) return;
+  cargarEstado();
+  if (++minutos % 5 === 0) cargarMetricas().catch(() => {});
 }, 60_000);
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && estado.sesion?.autenticado) {
-    cambiar({ reloj: Date.now() });
-    cargarEstado();
-    if (!fuente) conectar();
-  }
+  if (document.hidden || !estado.sesion?.autenticado) return;
+  cambiar({ reloj: Date.now() });
+  cargarEstado();
+  cargarMetricas().catch(() => {});
+  if (!fuente) conectar();
 });
 
 // ------------------------------------------------------ preferencias
+// Las de este navegador (tema, dónde se abren las apps, avisos) se guardan aquí; el orden del índice, en el servidor.
 const LOCAL = "timon:preferencias";
 export function preferenciasLocales() {
   try {
@@ -252,11 +237,10 @@ export function preferenciasLocales() {
   }
 }
 export function guardarPreferenciaLocal(clave, valor) {
-  const actuales = { ...preferenciasLocales(), [clave]: valor };
   try {
-    localStorage.setItem(LOCAL, JSON.stringify(actuales));
+    localStorage.setItem(LOCAL, JSON.stringify({ ...preferenciasLocales(), [clave]: valor }));
   } catch {
-    /* modo privado: no pasa nada */
+    /* modo privado: vale hasta que se cierre la pestaña */
   }
   cambiar({ preferencias: { ...estado.preferencias, [clave]: valor } });
 }
@@ -264,4 +248,8 @@ export function guardarPreferenciaLocal(clave, valor) {
 export function aplicarTema(tema) {
   if (tema === "dia" || tema === "noche") document.documentElement.dataset.tema = tema;
   else delete document.documentElement.dataset.tema;
+}
+
+export function appPorId(id) {
+  return estado.datos?.apps?.find((a) => a.id === id) || null;
 }

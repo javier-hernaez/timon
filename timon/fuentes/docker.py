@@ -74,6 +74,7 @@ class ClienteDocker:
             except ErrorDocker:
                 continue
             resultado.append(_contenedor(resumen, detalle))
+        _devolver_a_su_proyecto(resultado)
         resultado.sort(key=lambda c: (c["proyecto"] or "~", c["nombre"]))
         return resultado
 
@@ -283,8 +284,29 @@ def _contenedor(resumen: dict[str, Any], detalle: dict[str, Any]) -> dict[str, A
         "titulo": etiquetas.get("org.opencontainers.image.title"),
         "watchtower": etiquetas.get("com.centurylinklabs.watchtower.enable") == "true",
         "una_vez": etiquetas.get("com.docker.compose.oneoff") == "True",
+        "perdido": False,
         "puertos": unicos,
     }
+
+
+def _devolver_a_su_proyecto(contenedores: list[dict[str, Any]]) -> None:
+    """Reconoce los contenedores de Compose que han perdido la etiqueta del proyecto y los marca como perdidos.
+
+    Pasa cuando la imagen se construyó en este equipo con `docker compose build`, que deja esas etiquetas dentro de la
+    imagen: al cambiarla por la del registro, Watchtower las da por heredadas y no las copia. El contenedor sigue
+    funcionando, pero Compose deja de verlo y `docker compose up` falla porque el nombre ya está cogido.
+    """
+    por_fichero = {tuple(c["ficheros_compose"]): c["proyecto"] for c in contenedores if c["proyecto"] and c["ficheros_compose"]}
+    for c in contenedores:
+        if c["proyecto"] or not c["ficheros_compose"]:
+            continue
+        # Lo dicen sus compañeros; si no queda ninguno, el nombre (tienda-app-1) o la carpeta, que es lo que usa Compose.
+        partes = re.fullmatch(r"(.+)-[^-]+-\d+", c["nombre"])
+        c["proyecto"] = (por_fichero.get(tuple(c["ficheros_compose"])) or (partes[1] if partes else None)
+                         or Path(c["carpeta"] or c["nombre"]).name.lower())
+        servicio = re.fullmatch(re.escape(c["proyecto"]) + r"-(.+)-\d+", c["nombre"])
+        c["servicio"] = c["servicio"] or (servicio[1] if servicio else None)
+        c["perdido"] = True
 
 
 def nombre_valido(nombre: str) -> bool:

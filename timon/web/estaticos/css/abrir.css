@@ -1,0 +1,4 @@
+/* La página de paso hacia una app: dura lo que tarda en enviarse. */
+:root { color-scheme: light dark; }
+body { display: grid; place-content: center; min-height: 100dvh; margin: 0; background: light-dark(#fdfefe, #0b1826); color: light-dark(#4a6178, #9db2c5); font: 15px/1.5 system-ui, sans-serif; text-align: center; }
+button { min-height: 44px; padding: 0 18px; border: 0; border-radius: 9px; background: light-dark(#0c2742, #e6eef5); color: light-dark(#fff, #0b1826); font: inherit; }

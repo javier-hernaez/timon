@@ -26,6 +26,20 @@ def _base(url: str) -> str:
     return f"{partes.scheme}://{partes.netloc}"
 
 
+def es_de_este_equipo(url: str | None) -> bool:
+    """¿Es una dirección que solo existe dentro del propio equipo?"""
+    return bool(url) and urlsplit(url).hostname in _LOCALES
+
+
+def es_el_panel(app: dict[str, Any], config: Config) -> bool:
+    """¿Es Timón? Se vigila como las demás, pero no hace falta abrirlo desde sí mismo."""
+    try:
+        local, publica = urlsplit(app.get("local") or ""), urlsplit(app.get("url") or "")
+        return (local.hostname in _LOCALES and local.port == config.puerto) or (publica.hostname or "") in config.dominios
+    except ValueError:  # una dirección mal escrita en Centinela
+        return False
+
+
 def _id(texto: str) -> str:
     return re.sub(r"[^a-z0-9._-]+", "-", sin_tildes(texto)).strip("-")[:64] or "app"
 
@@ -39,7 +53,7 @@ def _nueva(ident: str, nombre: str, grupo: str) -> dict[str, Any]:
         "id": ident, "nombre": nombre, "descripcion": None, "grupo": grupo,
         "url": None, "local": None, "comprobacion_publica": None,
         "repo": None, "docker": None, "contenedores": [], "unidades": [],
-        "centinela": None, "color": None, "favorita": None, "enlaces": [], "origen": [],
+        "centinela": None, "color": None, "favorita": None, "icono_config": None, "pase": None, "enlaces": [], "origen": [],
     }
 
 
@@ -169,6 +183,8 @@ def construir(
             app["centinela"] = ajuste.centinela
         if ajuste.enlaces:
             app["enlaces"] = ajuste.enlaces
+        app["icono_config"] = ajuste.icono
+        app["pase"] = ajuste.pase
         app["oculta"] = ajuste.oculta
 
     resultado = []

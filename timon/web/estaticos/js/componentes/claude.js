@@ -1,190 +1,141 @@
-// «Pedir a Claude»: el diálogo para encargarle algo, el botón de los avisos y el texto con formato.
+// «Pedir a Claude»: el diálogo para encargarle algo y el texto con formato de sus respuestas.
 import { html, useState } from "../preact.js";
 import { Icono } from "../iconos.js";
-import { api, avisar, cambiar, cargarClaude, ir, useEstado } from "../almacen.js";
-import { BotonAccion, Dialogo, appPorId, useAccion } from "./comun.js";
+import { api, appPorId, cambiar, cargarClaude, useEstado } from "../almacen.js";
+import { ir } from "../rutas.js";
+import { BotonAccion, Dialogo, Opciones, useAccion } from "./comun.js";
 
-export const MODOS = [
-  { id: "arreglar", texto: "Arreglar", nota: "Investiga y cambia lo que haga falta. Antes de algo delicado o irreversible lo frena su propio control de permisos." },
-  { id: "mirar", texto: "Solo mirar", nota: "Investiga y te explica la causa y cómo lo arreglaría, sin tocar nada." },
-];
+export const MODOS = {
+  arreglar: { texto: "Arreglar", nota: "Investiga y cambia lo que haga falta. Lo delicado o irreversible lo frena su propio control de permisos." },
+  mirar: { texto: "Solo mirar", nota: "Busca la causa y te explica cómo lo arreglaría, sin tocar nada." },
+};
 
-// La clave aparte de Claude: sin ella (o con los encargos bloqueados) no se puede encargar nada.
+// Los encargos piden una clave aparte, la que se crea en la terminal del equipo.
 export function puedeEncargar(claude) {
   return Boolean(claude?.clave) && !claude?.bloqueado && claude?.aqui !== false;
 }
 
-export function AvisoClaveClaude({ claude }) {
-  if (!claude) return null;
-  if (!claude.clave) {
-    return html`<p class="dialogo__alerta">Para encargar trabajos a Claude hace falta su propia clave, distinta de la del panel.
-      Créala en la terminal del equipo: <code>python3 -m timon clave-claude --generar</code></p>`;
-  }
-  if (claude.bloqueado === "permanente") {
-    return html`<p class="dialogo__alerta">Los encargos están bloqueados por demasiados intentos con una clave mala.
-      Para desbloquearlos, pon una clave nueva en la terminal: <code>python3 -m timon clave-claude</code></p>`;
-  }
-  if (claude.bloqueado) {
-    return html`<p class="dialogo__alerta">Demasiados intentos con la clave de Claude: prueba otra vez dentro de
-      ${Math.max(1, Math.round(claude.bloqueado / 60))} min.</p>`;
-  }
-  return null;
+export function PorQueNo({ claude }) {
+  if (!claude || puedeEncargar(claude)) return null;
+  if (claude.aqui === false) return html`<p class="cuidado">Estás entrando desde internet. Los encargos a Claude solo se aceptan desde casa o por Tailscale.</p>`;
+  if (!claude.clave) return html`<p class="cuidado">Los encargos piden una clave propia, distinta de la contraseña de Timón. Créala en la terminal del equipo: <code>python3 -m timon clave-claude --generar</code></p>`;
+  if (claude.bloqueado === "permanente") return html`<p class="cuidado">Los encargos están bloqueados por demasiados intentos con una clave mala. Pon una nueva en la terminal: <code>python3 -m timon clave-claude</code></p>`;
+  return html`<p class="cuidado">Demasiados intentos con la clave de Claude. Prueba otra vez dentro de ${Math.max(1, Math.round(claude.bloqueado / 60))} min.</p>`;
 }
 
-// Pide la clave de Claude salvo que esta sesión la haya escrito hace poco.
-export function CampoClaveClaude({ claude, valor, setValor }) {
+// Pide la clave salvo que esta sesión la haya escrito hace poco.
+export function CampoClave({ claude, valor, alCambiar }) {
   if (!puedeEncargar(claude) || claude.desbloqueo > 0) return null;
-  return html`<label class="pila" style=${{ gap: "6px" }}>
-    <strong>Clave de Claude</strong>
-    <input type="text" name="usuario" autocomplete="username" value="claude" hidden readonly aria-hidden="true" tabindex="-1" />
-    <input class="entrada" type="password" name="clave-claude" autocomplete="current-password" required maxlength="1024"
-      value=${valor} onInput=${(e) => setValor(e.target.value)} aria-describedby="nota-clave-claude" />
-    <span id="nota-clave-claude" class="texto-2">Es la clave aparte que se creó en la terminal. Si te equivocas, se cierra la sesión.</span>
-  </label>`;
+  return html`<label class="etiquetado"><span>Clave de Claude</span>
+    <input type="text" name="usuario" autocomplete="username" value="claude" hidden readonly tabindex="-1" />
+    <input class="campo" type="password" name="clave-claude" autocomplete="current-password" required maxlength="1024" value=${valor} onInput=${(e) => alCambiar(e.target.value)} />
+    <small>Es la que se creó en la terminal, no la contraseña de Timón. Si te equivocas, se cierra la sesión.</small></label>`;
 }
 
-// Tras pedir algo a Claude (salga bien o mal) se recarga el estado: desbloqueo, bloqueos, cola.
-export async function trasEncargar(promesa) {
-  try {
-    return await promesa;
-  } finally {
-    cargarClaude().catch(() => {});
-  }
+// Tras pedir algo (salga bien o mal) se vuelve a preguntar cómo está: cola, bloqueos, si sigue haciendo falta la clave.
+export const trasEncargar = (promesa) => promesa.finally(() => cargarClaude().catch(() => {}));
+
+// objetivo: { aviso, titulo, app, repo }
+export const pedirAClaude = (objetivo = {}) => cambiar({ pedirClaude: objetivo });
+
+export function ElegirModo({ modo, alElegir }) {
+  return html`<div><${Opciones} etiqueta="Qué puede hacer" valor=${modo} alElegir=${alElegir} opciones=${Object.entries(MODOS).map(([id, m]) => [id, m.texto])} /><p class="nota">${MODOS[modo].nota}</p></div>`;
 }
 
-export function claudeDisponible() {
-  const { claude } = useEstado();
-  return Boolean(claude?.disponible);
-}
-
-// objetivo: { aviso, app, repo, titulo }
-export function pedirAClaude(objetivo = {}) {
-  cambiar({ pedirClaude: objetivo });
-}
-
-export function SelectorModo({ modo, setModo }) {
-  return html`<div class="pila" style=${{ gap: "8px" }}>
-    <div class="filtros" role="radiogroup" aria-label="Qué puede hacer Claude">
-      ${MODOS.map((m) => html`<button key=${m.id} type="button" role="radio" class="filtro" aria-checked=${modo === m.id ? "true" : "false"}
-        aria-pressed=${modo === m.id ? "true" : "false"} onClick=${() => setModo(m.id)}>${m.texto}</button>`)}
-    </div>
-    <p class="texto-2 claude-modo">${MODOS.find((m) => m.id === modo).nota}</p>
-  </div>`;
-}
-
-export function BotonClaude({ aviso, app, repo, pequeno = true, plano = false, texto = "Pedir a Claude" }) {
+export function BotonClaude({ app, repo }) {
   const { claude } = useEstado();
   if (!claude?.disponible) return null;
-  return html`<button type="button" class=${`boton ${pequeno ? "boton--pequeno" : ""} ${plano ? "boton--plano" : ""} boton--claude`}
-    onClick=${() => pedirAClaude({ aviso: aviso?.id, titulo: aviso?.titulo, app: app?.id || aviso?.app, repo })}>
-    <${Icono} nombre="claude" />${texto}</button>`;
+  return html`<button type="button" class="boton" onClick=${() => pedirAClaude({ app: app?.id, repo })}><${Icono} nombre="claude" />Pedir a Claude</button>`;
 }
 
-export function DialogoClaude() {
-  const { pedirClaude: objetivo, claude } = useEstado();
+function Pedir({ objetivo }) {
+  const { claude } = useEstado();
   const [texto, setTexto] = useState("");
   const [modo, setModo] = useState("arreglar");
   const [clave, setClave] = useState("");
   const [ocupado, lanzar] = useAccion();
-  if (!objetivo) return null;
-  const app = appPorId(objetivo.app);
-  const cerrar = () => { cambiar({ pedirClaude: null }); setTexto(""); setModo("arreglar"); setClave(""); };
-  const sinContexto = !objetivo.aviso;
+  const cerrar = () => cambiar({ pedirClaude: null });
+  const sobre = objetivo.titulo || (objetivo.repo ? `el repo ${objetivo.repo}` : appPorId(objetivo.app)?.nombre);
   const enviar = (e) => {
     e.preventDefault();
     if (!puedeEncargar(claude)) return;
     lanzar("enviar", async () => {
-      const encargo = await trasEncargar(api("/api/claude", {
-        metodo: "POST",
-        cuerpo: { texto: texto.trim(), modo, aviso: objetivo.aviso, app: objetivo.aviso ? undefined : objetivo.app, repo: objetivo.repo,
-                  clave_claude: clave || undefined },
-      }));
+      const encargo = await trasEncargar(api("/api/claude", { metodo: "POST", cuerpo: {
+        texto: texto.trim(), modo, aviso: objetivo.aviso, app: objetivo.aviso ? undefined : objetivo.app, repo: objetivo.repo, clave_claude: clave || undefined } }));
       cerrar();
       ir(`/claude/${encargo.id}`);
-      return encargo;
-    }, { exito: claude?.trabajando ? "Encargo en cola: Claude está con otro." : "Encargo enviado a Claude." });
+    }, { exito: claude?.trabajando ? "En cola: Claude está con otro encargo." : "Encargo enviado." });
   };
-  const sobre = objetivo.titulo || (objetivo.repo ? `el repo ${objetivo.repo}` : app ? app.nombre : null);
-  return html`<${Dialogo} alCerrar=${cerrar} etiqueta="Pedir a Claude">
-    <form class="pila" style=${{ gap: "16px" }} onSubmit=${enviar}>
-      <div>
-        <h2 class="dialogo__titulo separado" style=${{ justifyContent: "flex-start", gap: "8px" }}><${Icono} nombre="claude" clase="texto-senal" />Pedir a Claude</h2>
-        <p class="dialogo__texto">${sobre
-          ? html`Sobre <strong>${sobre}</strong>. Claude Code recibe lo que Timón sabe de esto y trabaja en este equipo.`
-          : "Claude Code trabaja en este equipo, en la carpeta de proyectos, con sus instrucciones y su memoria."}</p>
-      </div>
-      <label class="pila" style=${{ gap: "6px" }}>
-        <strong>${sinContexto ? "¿Qué quieres que haga?" : "¿Algo que deba saber? (opcional)"}</strong>
-        <textarea class="entrada claude-entrada" rows="4" value=${texto} onInput=${(e) => setTexto(e.target.value)} autofocus
-          required=${sinContexto} maxlength="8000"
-          placeholder=${sinContexto ? "Por ejemplo: el contenedor de Carrete se reinicia cada noche, mira por qué" : "Por ejemplo: no toques la base de datos"}
-          onKeyDown=${(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) enviar(e); }}></textarea>
-      </label>
-      <${SelectorModo} modo=${modo} setModo=${setModo} />
-      <${CampoClaveClaude} claude=${claude} valor=${clave} setValor=${setClave} />
-      <${AvisoClaveClaude} claude=${claude} />
-      ${claude && claude.aqui === false && html`<p class="dialogo__alerta">Estás entrando desde Internet: por seguridad, los encargos solo se aceptan desde casa o por Tailscale.</p>`}
-      <div class="dialogo__botones" style=${{ marginTop: "4px" }}>
-        <button type="button" class="boton boton--plano" onClick=${cerrar}>Cancelar</button>
-        <${BotonAccion} tipo="submit" clase="boton--primario" icono="claude" ocupado=${ocupado === "enviar"} deshabilitado=${!puedeEncargar(claude)}>${modo === "mirar" ? "Que lo mire" : "Que lo arregle"}<//>
-      </div>
+  return html`<${Dialogo} titulo="Pedir a Claude" alCerrar=${cerrar}>
+    <form class="formulario" onSubmit=${enviar}>
+      <p>${sobre ? html`Sobre <strong>${sobre}</strong>. Claude Code recibe lo que Timón sabe de esto y trabaja en este equipo.` : "Claude Code trabaja en este equipo, en la carpeta de proyectos."}</p>
+      <label class="etiquetado"><span>${objetivo.aviso ? "¿Algo que deba saber? (opcional)" : "¿Qué quieres que haga?"}</span>
+        <textarea class="campo" rows="4" value=${texto} onInput=${(e) => setTexto(e.target.value)} autofocus required=${!objetivo.aviso} maxlength="8000"
+          placeholder=${objetivo.aviso ? "No toques la base de datos" : "Se reinicia cada noche: mira por qué"} onKeyDown=${(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) e.currentTarget.form.requestSubmit(); }}></textarea></label>
+      <${ElegirModo} modo=${modo} alElegir=${setModo} />
+      <${CampoClave} claude=${claude} valor=${clave} alCambiar=${setClave} /><${PorQueNo} claude=${claude} />
+      <div class="dialogo__pie"><button type="button" class="boton" onClick=${cerrar}>Cancelar</button>
+        <${BotonAccion} tipo="submit" clase="boton--principal" ocupado=${ocupado} deshabilitado=${!puedeEncargar(claude)}>Enviar encargo<//></div>
     </form>
   <//>`;
 }
 
+export function DialogoClaude() {
+  const { pedirClaude } = useEstado();
+  return pedirClaude ? html`<${Pedir} objetivo=${pedirClaude} />` : null;
+}
+
 // ------------------------------------------------ texto con formato (Markdown sencillo, sin HTML crudo)
+const TROZOS = /`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s)]+/g;
+
 function enLinea(texto) {
   const partes = [];
-  const patron = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\((https?:\/\/[^)\s]+)\)|https?:\/\/[^\s)]+)/g;
   let ultimo = 0;
-  let m;
-  while ((m = patron.exec(texto))) {
-    if (m.index > ultimo) partes.push(texto.slice(ultimo, m.index));
+  for (const m of texto.matchAll(TROZOS)) {
     const trozo = m[0];
-    if (trozo.startsWith("`")) partes.push(html`<code>${trozo.slice(1, -1)}</code>`);
-    else if (trozo.startsWith("**")) partes.push(html`<strong>${trozo.slice(2, -2)}</strong>`);
-    else if (trozo.startsWith("[")) partes.push(html`<a href=${m[2]} target="_blank" rel="noopener noreferrer">${trozo.slice(1, trozo.indexOf("]"))}</a>`);
-    else partes.push(html`<a href=${trozo} target="_blank" rel="noopener noreferrer">${trozo}</a>`);
+    partes.push(texto.slice(ultimo, m.index));
+    if (trozo[0] === "`") partes.push(html`<code>${trozo.slice(1, -1)}</code>`);
+    else if (trozo[0] === "*") partes.push(html`<strong>${trozo.slice(2, -2)}</strong>`);
+    else {
+      const [, nombre, destino] = trozo.match(/^\[([^\]]+)\]\((.+)\)$/) || [null, trozo, trozo];
+      partes.push(html`<a href=${destino} target="_blank" rel="noopener noreferrer">${nombre}</a>`);
+    }
     ultimo = m.index + trozo.length;
   }
-  if (ultimo < texto.length) partes.push(texto.slice(ultimo));
+  partes.push(texto.slice(ultimo));
   return partes;
 }
+
+const ES_LISTA = /^\s*([-*]|\d+[.)])\s+/;
+const ES_TABLA = /^\s*\|.*\|\s*$/;
+const ES_TITULO = /^#{1,4}\s/;
 
 export function Formato({ texto }) {
   const lineas = (texto || "").replace(/\r/g, "").split("\n");
   const bloques = [];
   let i = 0;
+  const mientras = (prueba) => { const trozo = []; while (i < lineas.length && prueba(lineas[i])) trozo.push(lineas[i++]); return trozo; };
   while (i < lineas.length) {
     const linea = lineas[i];
     if (linea.startsWith("```")) {
-      const codigo = [];
       i++;
-      while (i < lineas.length && !lineas[i].startsWith("```")) codigo.push(lineas[i++]);
+      bloques.push(html`<pre><code>${mientras((l) => !l.startsWith("```")).join("\n")}</code></pre>`);
       i++;
-      bloques.push(html`<pre class="claude-codigo"><code>${codigo.join("\n")}</code></pre>`);
-    } else if (/^\s*([-*]|\d+[.)])\s+/.test(linea)) {
-      const ordenada = /^\s*\d/.test(linea);
-      const items = [];
-      while (i < lineas.length && /^\s*([-*]|\d+[.)])\s+/.test(lineas[i])) items.push(lineas[i++].replace(/^\s*([-*]|\d+[.)])\s+/, ""));
-      bloques.push(ordenada
-        ? html`<ol>${items.map((t) => html`<li>${enLinea(t)}</li>`)}</ol>`
-        : html`<ul>${items.map((t) => html`<li>${enLinea(t)}</li>`)}</ul>`);
-    } else if (/^#{1,4}\s/.test(linea)) {
-      bloques.push(html`<p class="claude-titulo">${enLinea(linea.replace(/^#+\s/, ""))}</p>`);
+    } else if (ES_LISTA.test(linea)) {
+      const puntos = mientras((l) => ES_LISTA.test(l)).map((l) => html`<li>${enLinea(l.replace(ES_LISTA, ""))}</li>`);
+      bloques.push(/^\s*\d/.test(linea) ? html`<ol>${puntos}</ol>` : html`<ul>${puntos}</ul>`);
+    } else if (ES_TITULO.test(linea)) {
+      bloques.push(html`<p><strong>${enLinea(linea.replace(ES_TITULO, ""))}</strong></p>`);
       i++;
-    } else if (/^\s*\|.*\|\s*$/.test(linea)) {
-      const filas = [];
-      while (i < lineas.length && /^\s*\|.*\|\s*$/.test(lineas[i])) filas.push(lineas[i++]);
-      const celdas = filas.filter((f) => !/^\s*\|[\s:|-]+\|\s*$/.test(f)).map((f) => f.trim().slice(1, -1).split("|").map((c) => c.trim()));
-      bloques.push(html`<div class="claude-tabla"><table>${celdas.map((fila, n) => html`<tr>${fila.map((c) => n === 0 ? html`<th>${enLinea(c)}</th>` : html`<td>${enLinea(c)}</td>`)}</tr>`)}</table></div>`);
+    } else if (ES_TABLA.test(linea)) {
+      const filas = mientras((l) => ES_TABLA.test(l)).filter((f) => !/^\s*\|[\s:|-]+\|\s*$/.test(f)).map((f) => f.trim().slice(1, -1).split("|"));
+      bloques.push(html`<div class="ancho"><table>${filas.map((fila, n) => html`<tr>${fila.map((c) => n ? html`<td>${enLinea(c.trim())}</td>` : html`<th>${enLinea(c.trim())}</th>`)}</tr>`)}</table></div>`);
     } else if (!linea.trim()) {
       i++;
     } else {
-      const parrafo = [lineas[i++]];
-      while (i < lineas.length && lineas[i].trim() && !/^(```|#{1,4}\s|\s*([-*]|\d+[.)])\s+|\s*\|)/.test(lineas[i])) parrafo.push(lineas[i++]);
-      bloques.push(html`<p>${parrafo.flatMap((l, n) => n ? [html`<br />`, ...enLinea(l)] : enLinea(l))}</p>`);
+      const parrafo = [lineas[i++], ...mientras((l) => l.trim() && !l.startsWith("```") && !ES_LISTA.test(l) && !ES_TABLA.test(l) && !ES_TITULO.test(l))];
+      bloques.push(html`<p>${parrafo.flatMap((l, n) => (n ? [html`<br />`, ...enLinea(l)] : enLinea(l)))}</p>`);
     }
   }
-  return html`<div class="claude-texto">${bloques}</div>`;
+  return html`<div class="prosa">${bloques}</div>`;
 }

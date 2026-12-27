@@ -3,28 +3,31 @@
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
 
+// Entre un número y su unidad no se corta la línea.
+export const FIJO = "\u00a0";
+
 export function plural(n, singular, plural = singular + "s") {
   return `${n} ${n === 1 ? singular : plural}`;
 }
 
 export function duracion(segundos) {
   const s = Math.max(0, Math.round(segundos));
-  if (s < 60) return `${s} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 60) return `${s}${FIJO}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}${FIJO}min`;
   if (s < 86400) {
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
-    return m ? `${h} h ${m} min` : `${h} h`;
+    return m ? `${h}${FIJO}h${FIJO}${m}${FIJO}min` : `${h}${FIJO}h`;
   }
   const d = Math.floor(s / 86400);
-  return d === 1 ? "1 día" : `${d} días`;
+  return d === 1 ? `1${FIJO}día` : `${d}${FIJO}días`;
 }
 
 export function hace(ts, ahora = Date.now() / 1000) {
   if (!ts) return "";
   const s = ahora - ts;
   if (s < 0) return `dentro de ${duracion(-s)}`;
-  if (s < 45) return "ahora mismo";
+  if (s < 90) return "hace un momento";
   return `hace ${duracion(s)}`;
 }
 
@@ -61,10 +64,8 @@ export function dia(ts, ahora = new Date()) {
   return texto[0].toUpperCase() + texto.slice(1);
 }
 
-export function fechaLarga(ahora = new Date()) {
-  const texto = `${DIAS[ahora.getDay()]} ${ahora.getDate()} de ${MESES[ahora.getMonth()]}`;
-  return texto[0].toUpperCase() + texto.slice(1);
-}
+// «de hoy a las 9:30», «del 22 de diciembre a las 9:30».
+export const deFecha = (ts) => fecha(ts).replace(/^(el )?/, (el) => (el ? "del " : "de "));
 
 // Fecha de vencimiento (AAAA-MM-DD) relativa a hoy.
 export function vence(iso) {
@@ -98,7 +99,7 @@ export function bytes(valor) {
     i++;
   }
   const decimales = v < 10 && i >= 2 ? 1 : 0;
-  return `${v.toLocaleString("es-ES", { maximumFractionDigits: decimales, minimumFractionDigits: decimales })} ${unidades[i]}`;
+  return `${v.toLocaleString("es-ES", { maximumFractionDigits: decimales, minimumFractionDigits: decimales })}${FIJO}${unidades[i]}`;
 }
 
 export function velocidad(bps) {
@@ -108,7 +109,7 @@ export function velocidad(bps) {
 
 export function porcentaje(valor, decimales = 0) {
   if (valor == null) return "—";
-  return `${Number(valor).toLocaleString("es-ES", { maximumFractionDigits: decimales, minimumFractionDigits: decimales })} %`;
+  return `${Number(valor).toLocaleString("es-ES", { maximumFractionDigits: decimales, minimumFractionDigits: decimales })}${FIJO}%`;
 }
 
 export function host(url) {
@@ -123,9 +124,23 @@ export function host(url) {
 }
 
 export function sinTildes(texto) {
-  return (texto || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  return (texto || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
-export function fechaIso(texto) {
-  return texto ? new Date(texto).getTime() / 1000 : null;
+// «a, b y c», con «e» si lo último empieza por i («Fotos e Inventario», pero «agua y hielo»).
+export function listaY(elementos) {
+  const lista = elementos.filter(Boolean);
+  if (lista.length < 2) return lista[0] || "";
+  const nexo = /^[^a-z]*h?i(?![aeou])/.test(sinTildes(lista.at(-1))) ? "e" : "y";
+  return `${lista.slice(0, -1).join(", ")} ${nexo} ${lista.at(-1)}`;
+}
+
+// Qué navegador y en qué equipo, a partir del User-Agent.
+export function navegador(agente) {
+  const cual = [["Edg/", "Edge"], ["OPR/", "Opera"], ["Firefox/", "Firefox"], ["FxiOS/", "Firefox"], ["CriOS/", "Chrome"], ["Chrome/", "Chrome"], ["Safari/", "Safari"]]
+    .find(([marca]) => (agente || "").includes(marca))?.[1];
+  const donde = [["iPhone", "un iPhone"], ["iPad", "un iPad"], ["Android", "Android"], ["Windows", "Windows"], ["Mac OS", "un Mac"], ["Linux", "Linux"]]
+    .find(([marca]) => (agente || "").includes(marca))?.[1];
+  if (cual && donde) return `${cual} en ${donde}`;
+  return cual || donde || "Navegador desconocido";
 }

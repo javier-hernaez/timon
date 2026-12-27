@@ -266,8 +266,17 @@ def estado_repo(ruta: Path) -> dict[str, Any]:
             bloque["rama"] = valor.removeprefix("refs/heads/")
         elif clave in ("prunable", "locked", "detached"):
             bloque[clave] = True
-    datos["worktrees"] = [w for w in worktrees if w.get("ruta") != str(ruta)]
+    datos["worktrees"] = [{**w, "ts": _ultimo_uso(Path(w["ruta"]))} for w in worktrees if w.get("ruta") not in (None, str(ruta))]
     return datos
+
+
+def _ultimo_uso(worktree: Path) -> float | None:
+    """Cuándo se usó git por última vez en un worktree; None si su carpeta ya no está."""
+    try:
+        interna = worktree / (worktree / ".git").read_text().removeprefix("gitdir:").strip()
+        return max(f.stat().st_mtime for f in (interna / n for n in ("HEAD", "index", "logs/HEAD")) if f.exists())
+    except (OSError, ValueError):
+        return None
 
 
 def _sin_credenciales(url: str | None) -> str | None:

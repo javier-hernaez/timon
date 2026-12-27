@@ -1,8 +1,9 @@
-"""Pruebas de la lógica pura: configuración, git, pendientes, catálogo, avisos y bitácora."""
+"""Pruebas de la lógica pura: configuración, git, pendientes, catálogo y avisos."""
 
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -10,8 +11,9 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from timon import atencion, bitacora, catalogo, config
-from timon.almacen import Almacen
+from tests.apoyo import contenedor, unidad
+from timon import atencion, catalogo, config
+from timon.almacen import ESQUEMA, Almacen
 from timon.fuentes import git
 from timon.pendientes import Pendientes, analizar
 from timon.seguridad import (
@@ -29,6 +31,7 @@ from timon.seguridad import (
     leer_clave,
     problemas_clave,
 )
+from timon.textos import lista_y
 
 APPS = [{"id": "tienda", "nombre": "Tienda"}, {"id": "panel-casa", "nombre": "panel-casa"},
         {"id": "copias", "nombre": "Copias de seguridad"}]
@@ -106,6 +109,14 @@ class Git(unittest.TestCase):
             with self.assertRaises(ValueError):
                 git.contenido_nuevo(repo, "../remoto.git/config")
             self.assertEqual(git.descubrir(base), [repo])
+
+            # Un worktree en uso no es noticia; uno que lleva semanas sin tocar, sí.
+            ejecutar("git", "worktree", "add", "-qb", "feature/idea", str(base / "idea"), cwd=repo)
+            [worktree] = git.estado_repo(repo)["worktrees"]
+            self.assertEqual((worktree["rama"], worktree["ruta"]), ("feature/idea", str(base / "idea")))
+            self.assertAlmostEqual(worktree["ts"], time.time(), delta=60)
+            (base / "idea").rename(base / "movido")
+            self.assertIsNone(git.estado_repo(repo)["worktrees"][0]["ts"])
 
 
 class EscrituraRapida(unittest.TestCase):
@@ -233,14 +244,25 @@ class Seguridad(unittest.TestCase):
             self.assertEqual(guardia.restante(token), 0)  # desbloqueo_minutos = 0: la pide siempre
 
 
-def _contenedor(nombre: str, proyecto: str | None, **extra: object) -> dict:
-    base = {"nombre": nombre, "proyecto": proyecto, "servicio": "app", "una_vez": False, "estado": "running", "salud": None,
-            "codigo_salida": 0, "oom": False, "terminado": None, "iniciado": time.time() - 9999, "reinicios": 0,
-            "politica": "unless-stopped", "carpeta": f"/proyectos/{proyecto}/deploy" if proyecto else None,
-            "puertos": [{"ip": "127.0.0.1", "publico": 8010, "privado": 8000, "protocolo": "tcp"}], "revision": None,
-            "imagen_id": "aaa", "imagen": "img"}
-    base.update(extra)
-    return base
+class BaseDeDatos(unittest.TestCase):
+    def test_se_pone_al_dia_sin_perder_nada_mas_que_el_ruido(self) -> None:
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "timon.db"
+            vieja = sqlite3.connect(ruta)  # como la deja la 1.2
+            for paso in ESQUEMA[:3]:
+                vieja.executescript(paso)
+            vieja.execute("PRAGMA user_version = 3")
+            vieja.executemany("INSERT INTO bitacora (ts, nivel, tipo, texto) VALUES (1, 'critico', ?, ?)",
+                              [("contenedor", "busy_rosalind se ha parado"), ("caida", "Fotos: falla «web»"), ("copia", "Copia hecha")])
+            vieja.execute("INSERT INTO pendientes (titulo, creado) VALUES ('Renovar el dominio', 1)")
+            vieja.commit()
+            vieja.close()
+            almacen = Almacen(ruta)
+            self.addCleanup(almacen.cerrar)
+            self.assertEqual(almacen.uno("PRAGMA user_version"), {"user_version": len(ESQUEMA)})
+            self.assertEqual([e["texto"] for e in almacen.bitacora()], ["Copia hecha", "Fotos: falla «web»"])
+            self.assertEqual(almacen.uno("SELECT titulo FROM pendientes"), {"titulo": "Renovar el dominio"})
+            self.assertEqual(ruta.stat().st_mode & 0o777, 0o600)
 
 
 class Catalogo(unittest.TestCase):
@@ -248,7 +270,7 @@ class Catalogo(unittest.TestCase):
         centinela = {"fotos": {"id": "fotos", "nombre": "Fotos", "grupo": "Aplicaciones", "descripcion": None,
                                "comprobaciones": [{"tipo": "http", "url": "https://fotos.ejemplo.com/salud", "nombre": "acceso público"},
                                                   {"tipo": "docker", "proyecto": "fotos"}]}}
-        contenedores = [_contenedor("fotos-app-1", "fotos"), _contenedor("otra-1", "otra")]
+        contenedores = [contenedor("fotos-app-1", "fotos"), contenedor("otra-1", "otra")]
         repos = [{"nombre": "Fotos", "ruta": "/proyectos/fotos"}, {"nombre": "notas", "ruta": "/proyectos/notas"}]
         cfg = config.desde_dict({"app": [{"id": "otra", "nombre": "La otra", "favorita": True}]})
         apps = {a["id"]: a for a in catalogo.construir(cfg, centinela, contenedores, repos, [])}
@@ -261,6 +283,17 @@ class Catalogo(unittest.TestCase):
         self.assertEqual(apps["notas"]["grupo"], "Proyectos")
 
 
+    def test_timon_se_reconoce_entre_por_donde_se_entre(self) -> None:
+        cfg = config.desde_dict({"general": {"escuchar": "127.0.0.1:8040", "dominios": ["timon.ejemplo.com"]}})
+        es = lambda **app: catalogo.es_el_panel(app, cfg)
+        self.assertTrue(es(url="https://timon.ejemplo.com", local=None))
+        self.assertTrue(es(url=None, local="http://localhost:8040"))
+        self.assertFalse(es(url="https://fotos.ejemplo.com", local="http://127.0.0.1:8010"))
+        self.assertFalse(es(url=None, local="http://192.168.1.20:8040"))  # el mismo puerto en otro equipo
+        self.assertFalse(es(url=None, local="http://127.0.0.1:99999"))
+        self.assertFalse(es(url=None, local=None))
+
+
 class Atencion(unittest.TestCase):
     def contexto(self, **fuentes: object) -> atencion.Contexto:
         apps = [{"id": "fotos", "nombre": "Fotos", "centinela": "fotos", "repo": "Fotos", "contenedores": ["fotos-app-1"],
@@ -268,9 +301,9 @@ class Atencion(unittest.TestCase):
         return atencion.Contexto(config.desde_dict({}), apps,
                                  {k: {"datos": v, "error": None, "ts": time.time()} for k, v in fuentes.items()})
 
-    def test_caida_de_centinela_absorbe_la_del_contenedor(self) -> None:
+    def test_caida_de_centinela_absorbe_la_delcontenedor(self) -> None:
         ctx = self.contexto(
-            docker={"contenedores": [_contenedor("fotos-app-1", "fotos", estado="exited", codigo_salida=137,
+            docker={"contenedores": [contenedor("fotos-app-1", "fotos", estado="exited", codigo_salida=137,
                                                  terminado=time.time() - 120)]},
             centinela={"ultima_ronda": time.time(), "comprobaciones": [
                 {"clave": "fotos/contenedores", "app": "fotos", "nombre": "contenedores", "ok": False, "ts": time.time(),
@@ -283,6 +316,73 @@ class Atencion(unittest.TestCase):
         portada = atencion.frase(avisos, ctx.apps)
         self.assertEqual(portada["tono"], "critico")
 
+    def test_una_comprobacion_que_ya_no_se_hace_no_avisa(self) -> None:
+        def avisos(hace: int) -> list[str]:
+            ahora = time.time()
+            ctx = self.contexto(centinela={"ultima_ronda": ahora, "comprobaciones": [
+                {"clave": "fotos/web", "app": "fotos", "nombre": "web", "ok": False, "ts": ahora - hace, "detalle": "HTTP 502", "incidente": None}]})
+            return [a["titulo"] for a in atencion.calcular(ctx) if a["categoria"] == "caida"]
+
+        self.assertEqual(avisos(20), ["Fotos: «web» acaba de fallar"])
+        self.assertEqual(avisos(3600), [])  # quitada de Centinela, o en mantenimiento
+
+    def test_una_actualizacion_no_es_una_caida(self) -> None:
+        def avisos(hace: int) -> list[str]:
+            parado = contenedor("fotos-app-1", "fotos", estado="exited", codigo_salida=143, terminado=time.time() - hace)
+            return [a["titulo"] for a in atencion.calcular(self.contexto(docker={"contenedores": [parado]}))]
+
+        self.assertEqual(avisos(3), [])  # Watchtower lo para, lo quita y pone el nuevo
+        self.assertEqual(avisos(90), ["fotos-app-1 está parado"])
+
+    def test_cada_servicio_fallado_pesa_lo_suyo(self) -> None:
+        hora = time.time() - 7200
+        fallo = {"activo": "failed", "resultado": "exit-code", "codigo": 1, "desde": hora}
+        ctx = self.contexto(systemd={
+            "unidades": [unidad("fotos.service", descripcion="Servidor de fotos", **fallo),
+                         unidad("run-u7.service", propia=False, **fallo),
+                         unidad("cups.service", usuario=False, propia=False, **fallo)],
+            "del_escritorio": [unidad(f"{n}.service", activo="failed", resultado="oom-kill", desde=hora)
+                               for n in ("mpris-proxy", "ssh-agent", "evolution", "ibus", "portal", "pipewire")]})
+        avisos = {a["id"]: a for a in atencion.calcular(ctx)}
+        self.assertEqual(avisos["unidad:fotos.service"]["nivel"], "critico")
+        self.assertEqual(avisos["unidad:fotos.service"]["detalle"], "Servidor de fotos. Terminó con error (código 1) hace 2\u00a0h.")
+        self.assertEqual(avisos["unidad:run-u7.service"]["nivel"], "aviso")
+        self.assertEqual(avisos["unidad:run-u7.service"]["detalle"], "Terminó con error (código 1) hace 2\u00a0h.")
+        self.assertEqual(avisos["unidad:cups.service"]["nivel"], "aviso")
+        self.assertNotIn("reiniciar", str(avisos["unidad:cups.service"]["acciones"]))  # del sistema: pide sudo
+        # Los del escritorio, todos en un aviso de los que pueden esperar: no tapan lo importante ni son un problema.
+        escritorio = avisos["escritorio:fallidos"]
+        self.assertEqual((escritorio["nivel"], escritorio["titulo"]), ("info", "6 servicios del escritorio fallaron"))
+        self.assertEqual(escritorio["detalle"], "El sistema los cerró por falta de memoria hace 2\u00a0h. No son de ninguna app: "
+                         "evolution, ibus, mpris-proxy, pipewire y 2 más. Si no los echas en falta, esta orden los quita de la lista.")
+        self.assertEqual(len(avisos), 4)
+        self.assertEqual(atencion.frase(list(avisos.values()), ctx.apps)["titular"], "fotos.service ha fallado")
+
+    def test_una_tarea_que_falla_se_cuenta_una_vez(self) -> None:
+        tarea = unidad("copia.timer", tipo=None, activa="copia.service", ultima=time.time() - 60, ultimo_resultado="exit-code", ultimo_codigo=2)
+        servicio = unidad("copia.service", activo="failed", resultado="exit-code", codigo=2, programada="copia.timer", tipo="oneshot")
+        titulos = lambda *u: [a["titulo"] for a in atencion.calcular(self.contexto(systemd={"unidades": list(u), "del_escritorio": []}))]
+        self.assertEqual(titulos(tarea, servicio), ["copia.service ha fallado"])
+        self.assertEqual(titulos(tarea), ["La última ejecución de copia.service falló"])
+
+    def test_avisa_si_compose_ha_perdido_un_contenedor(self) -> None:
+        def avisos(desfasados: list[str], *contenedores: dict) -> list[dict]:
+            return atencion.calcular(self.contexto(
+                docker={"contenedores": list(contenedores)},
+                compose={"proyectos": {"fotos": {"carpeta": "/proyectos/fotos", "desfasados": desfasados, "error": None}}}))
+
+        bien, perdido = contenedor("fotos-db-1", "fotos"), contenedor("fotos-app-1", "fotos", perdido=True)
+        self.assertEqual(avisos([], bien), [])
+        [aviso] = avisos([], bien, perdido)
+        self.assertEqual((aviso["nivel"], aviso["titulo"]), ("aviso", "Fotos: Compose ha perdido 1 contenedor"))
+        orden = "cd /proyectos/fotos && docker rm -f fotos-app-1 && docker compose up -d"
+        self.assertEqual(aviso["acciones"][0]["texto"], orden)
+        # Con el compose cambiado, la orden de siempre fallaría: tiene que quitarlo antes.
+        [aviso] = avisos(["fotos-app-1"], bien, perdido)
+        self.assertEqual((aviso["titulo"], aviso["acciones"][0]["texto"]), ("Fotos: cambios del compose sin aplicar", orden))
+        [aviso] = avisos(["fotos-db-1"], bien)
+        self.assertEqual(aviso["acciones"][0]["texto"], "cd /proyectos/fotos && docker compose up -d")
+
     def test_codigo_viejo_y_copias(self) -> None:
         repo = {"nombre": "Fotos", "ruta": "/x", "rama": "main", "oid": "a", "delante": 0, "detras": 0, "stash": 0,
                 "sin_subir": False, "sin_remoto": False, "sin_publicar": 0, "worktrees": [], "ramas": [],
@@ -292,33 +392,69 @@ class Atencion(unittest.TestCase):
         avisos = {a["id"]: a for a in atencion.calcular(ctx)}
         self.assertEqual(avisos["repo:Fotos:cambios"]["nivel"], "aviso")
         self.assertEqual(avisos["copias:vieja"]["nivel"], "critico")
-        self.assertEqual(atencion.frase(list(avisos.values()), ctx.apps)["titular"], "La última copia es de hace 2 días.")
+        self.assertEqual(atencion.frase(list(avisos.values()), ctx.apps)["titular"], "La última copia es de hace 2\u00a0días")
+
+        def worktrees(*lista: dict) -> list[str]:
+            ctx = self.contexto(git={"repos": [{**repo, "worktrees": list(lista)}]})
+            return [a["titulo"] + " | " + a["detalle"] for a in atencion.calcular(ctx) if a["id"].endswith(":worktrees")]
+
+        en_uso, viejo = {"ruta": "/x2", "rama": "feature/hoy", "ts": time.time()}, {"ruta": "/x3", "rama": "feature/idea", "ts": time.time() - 30 * 86400}
+        self.assertEqual(worktrees(en_uso), [])
+        self.assertEqual(worktrees(en_uso, viejo), ["Fotos: 1 worktree olvidado | feature/idea: sin tocar desde hace más de dos "
+                                                    "semanas. Si ya no lo necesitas, quítalo con git worktree remove."])
+        self.assertEqual(len(worktrees({"ruta": "/ya-no", "ts": None, "prunable": True})), 1)
 
     def test_todo_en_orden(self) -> None:
-        self.assertEqual(atencion.frase([], [])["titular"], "Todo en orden.")
+        self.assertEqual(atencion.frase([], [])["titular"], "Todo funciona")
+
+    def test_la_frase_dice_que_falla(self) -> None:
+        apps = [{"id": i, "nombre": i.capitalize()} for i in ("fotos", "tienda", "docs", "radio")]
+
+        def frase(*avisos: tuple) -> str:
+            return atencion.frase([atencion._aviso(f"x:{i}", nivel, categoria, titulo, app=app, no_responde=web)
+                                   for i, (nivel, categoria, titulo, app, web) in enumerate(avisos)], apps)["titular"]
+
+        web = lambda app: ("critico", "caida", f"{app}: falla «web»", app, True)
+        otra = lambda app: ("critico", "caida", f"{app}-worker está parado", app, False)
+        self.assertEqual(frase(("aviso", "codigo", "2 commits sin subir", "fotos", False)), "Todo funciona")
+        self.assertEqual(frase(web("fotos")), "Fotos no responde")
+        self.assertEqual(frase(web("fotos"), otra("fotos")), "Fotos no responde")
+        self.assertEqual(frase(web("fotos"), web("tienda")), "Fotos y Tienda no responden")
+        self.assertEqual(frase(otra("fotos")), "fotos-worker está parado")
+        self.assertEqual(frase(otra("fotos"), otra("tienda")), "Fallan Fotos y Tienda")
+        self.assertEqual(frase(*[web(a["id"]) for a in apps]), "4 apps no responden")
+        self.assertEqual(frase(web("fotos"), ("critico", "copias", "La última copia falló", None, False)), "Hay 2 problemas")
+
+    def test_la_frase_cuenta_las_que_no_tienen_nada(self) -> None:
+        apps = [{"id": i, "nombre": i.capitalize(), "comprobaciones": 1} for i in ("fotos", "tienda", "docs", "radio")]
+        apps.append({"id": "notas", "nombre": "Notas", "comprobaciones": 0})  # no se vigila: no se sabe si funciona
+
+        def detalle(*avisos: tuple) -> str:
+            return atencion.frase([atencion._aviso(f"x:{i}", "critico", categoria, titulo, app=app, detalle=texto)
+                                   for i, (categoria, titulo, app, texto) in enumerate(avisos)], apps)["detalle"]
+
+        caida = ("caida", "Fotos: falla «web»", "fotos", "HTTP 502 desde hace 9 min.")
+        ci = ("github", "Tienda: CI en rojo en main", "tienda", "Fallan Pruebas e Imagen.")
+        copias = ("copias", "La última copia falló", None, "Fue ayer.")
+        self.assertEqual(detalle(caida), "HTTP 502 desde hace 9 min. Las otras 3 funcionan.")
+        self.assertEqual(detalle(caida, ci), "Fotos: falla «web»; Tienda: CI en rojo en main. Las otras 2 funcionan.")
+        self.assertEqual(detalle(caida, ci, ("caida", "Docs: falla «web»", "docs", None)),
+                         "Fotos: falla «web»; Tienda: CI en rojo en main; Docs: falla «web». La otra funciona.")
+        self.assertEqual(detalle(copias), "Fue ayer.")  # no se ha nombrado ninguna app: no hay «otras»
+        self.assertEqual(detalle(("caida", "fotos-app-1 no pasa su comprobación", "fotos", "curl: (7) Failed to connect")),
+                         "curl: (7) Failed to connect. Las otras 3 funcionan.")
+        self.assertEqual(detalle(("caida", "Fotos: falla «web»", "fotos", None)), "Las otras 3 funcionan.")
 
 
-class Bitacora(unittest.TestCase):
-    def test_primera_vez_sin_eventos_y_despliegue(self) -> None:
-        r = {"contenedor": lambda n: "fotos", "nombre": lambda x: "Fotos"}
-        antes, eventos = bitacora.detectar("docker", None, {"contenedores": [_contenedor("fotos-app-1", "fotos")]}, r)
-        self.assertEqual(eventos, [])
-        nuevo = {"contenedores": [_contenedor("fotos-app-1", "fotos", imagen_id="bbb", revision="0123456789")]}
-        _, eventos = bitacora.detectar("docker", antes, nuevo, r)
-        self.assertEqual(eventos[0]["tipo"], "despliegue")
-        self.assertIn("0123456", eventos[0]["texto"])
-
-    def test_incidente_abre_y_cierra(self) -> None:
-        def datos(incidente: object) -> dict:
-            return {"comprobaciones": [{"clave": "fotos/web", "app": "fotos", "nombre": "web", "detalle": "HTTP 502",
-                                        "incidente": incidente}]}
-        r = {"nombre": lambda x: "Fotos"}
-        antes, _ = bitacora.detectar("centinela", None, datos(None), r)
-        antes, eventos = bitacora.detectar("centinela", antes, datos({"id": 3, "inicio": time.time() - 60, "detalle": "HTTP 502"}), r)
-        self.assertEqual(eventos[0]["nivel"], "critico")
-        _, eventos = bitacora.detectar("centinela", antes, datos(None), r)
-        self.assertEqual(eventos[0]["nivel"], "ok")
-        self.assertIn("vuelve a funcionar", eventos[0]["texto"])
+class Textos(unittest.TestCase):
+    def test_listas_en_castellano(self) -> None:
+        self.assertEqual(lista_y([]), "")
+        self.assertEqual(lista_y(["Fotos", ""]), "Fotos")
+        self.assertEqual(lista_y(["Pruebas", "Imagen"]), "Pruebas e Imagen")
+        self.assertEqual(lista_y(["Fotos", "Tienda", "Índice"]), "Fotos, Tienda e Índice")
+        self.assertEqual(lista_y(["web", "«iconos»"]), "web e «iconos»")
+        self.assertEqual(lista_y(["agua", "hilos"]), "agua e hilos")
+        self.assertEqual(lista_y(["agua", "hielo"]), "agua y hielo")
 
 
 if __name__ == "__main__":

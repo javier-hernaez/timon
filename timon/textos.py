@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import time
+import unicodedata
 from datetime import date, datetime
 
 from .util import duracion
@@ -12,13 +14,18 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
 
+def _suena_i(palabra: str) -> bool:
+    """«Imagen» o «hilos», que piden «e» delante; no «hierro» ni «ion»."""
+    llano = unicodedata.normalize("NFD", palabra.lower()).replace("\u0301", "")
+    return bool(re.match(r"\W*h?i(?![aeou])", llano))
+
+
 def lista_y(elementos: list[str]) -> str:
+    """«a, b y c», con «e» si lo último empieza por i."""
     elementos = [e for e in elementos if e]
-    if not elementos:
-        return ""
-    if len(elementos) == 1:
-        return elementos[0]
-    return ", ".join(elementos[:-1]) + " y " + elementos[-1]
+    if len(elementos) < 2:
+        return "".join(elementos)
+    return ", ".join(elementos[:-1]) + (" e " if _suena_i(elementos[-1]) else " y ") + elementos[-1]
 
 
 def hace(ts: float | None, ahora: float | None = None) -> str:

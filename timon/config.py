@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import rutas
+from .pases import RUTA_VALIDA
 
 PLANTILLA = """\
 # Configuración de Timón. Todo es opcional: lo que no pongas se descubre solo
@@ -29,12 +30,18 @@ github = true                 # PR y CI con la orden gh (necesita gh auth login)
 # peticiones con otro nombre en Host se rechazan (protege del DNS rebinding).
 # dominios = ["timon.ejemplo.com"]
 # imagenes = false             # no preguntar a Docker Hub, GHCR… si hay imágenes nuevas
+# comprobar_publicos = false   # no probar las webs públicas por IPv4 y por IPv6
+# repos = ["~/otro-repo"]      # repos que no están en la carpeta de proyectos
 # centinela = "~/.local/share/centinela/centinela.db"
 # centinela_apps = "~/.config/centinela/apps"
 # centinela_url = "https://centinela.ejemplo.com"
+# clave_de_centinela = true    # se entra con la contraseña de Centinela en vez de con una propia
 # copias = "~/.local/share/copias"    # carpeta con estado.json de la última copia
+# unidades = ["copias.timer"]          # servicios de tu usuario que no se descubren solos
 # unidades_sistema = ["docker.service"]
 # discos = ["/"]
+# interfaz_red = "eth0"        # por defecto, la que sale a internet
+# docker = "/var/run/docker.sock"
 
 [avisos]
 disco = 85                    # % de disco ocupado para avisar
@@ -47,13 +54,19 @@ cambios_horas = 24            # avisar de cambios sin commitear más antiguos qu
 # [[app]]
 # id = "tienda"
 # nombre = "Tienda"
+# descripcion = "La tienda y su panel"
 # url = "https://tienda.ejemplo.com"
 # local = "http://127.0.0.1:8000"
 # repo = "tienda"              # subcarpeta dentro de proyectos
 # docker = "tienda"            # proyecto de Compose o nombre del contenedor
 # unidades = ["tienda-worker.service"]
-# color = "#2f6f8f"
-# favorita = true
+# centinela = "tienda"         # si en Centinela tiene otro id
+# grupo = "Webs"               # apartado en la página Apps
+# color = "#2f6f8f"            # el de sus iniciales, si no tiene icono
+# favorita = false             # no sale en el inicio (también se puede quitar desde la web)
+# oculta = false               # true: no sale en ningún sitio
+# icono = "https://tienda.ejemplo.com/logo.png"   # o un fichero; por defecto, el que declare su web
+# pase = "/api/entrar/timon"   # entra en la app sin volver a escribir su contraseña (docs/pases.md)
 # enlaces = [{ nombre = "Admin", url = "https://tienda.ejemplo.com/admin" }]
 #
 # Encargos a Claude Code (botón «Pedir a Claude»). Usa la orden claude de este equipo.
@@ -63,6 +76,8 @@ cambios_horas = 24            # avisar de cambios sin commitear más antiguos qu
 # modelo = ""                   # vacío: el que tenga Claude Code por defecto
 # esfuerzo = ""                 # low, medium, high, xhigh o max
 # minutos = 60                  # tiempo máximo por encargo
+# orden = "/opt/claude/claude"  # si no está en el PATH ni en ~/.local/bin
+# aparte = true                 # con systemd, fuera de timon.service: sobrevive a sus reinicios
 # desde_internet = false        # pedir encargos entrando por Cloudflare u otro túnel público
 # desbloqueo_minutos = 5        # tras escribir la clave de Claude, cuánto vale sin volver a pedirla (0 = siempre)
 #
@@ -97,6 +112,8 @@ class AppConfig:
     color: str | None = None
     favorita: bool | None = None
     oculta: bool = False
+    icono: str | None = None
+    pase: str | None = None
     enlaces: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -118,6 +135,7 @@ class Config:
     centinela_db: Path | None = None
     centinela_apps: Path | None = None
     centinela_url: str | None = None
+    clave_centinela: Path | None = None
     copias: Path | None = None
     docker: str = "/var/run/docker.sock"
     unidades_sistema: list[str] = field(default_factory=list)
@@ -184,6 +202,9 @@ def _app(datos: dict[str, Any], posicion: int) -> AppConfig:
         url = _url(enlace.get("url"), "enlaces.url")
         if nombre and url:
             enlaces.append({"nombre": nombre, "url": url})
+    pase = _texto(datos.get("pase"), "pase")
+    if pase and not RUTA_VALIDA.fullmatch(pase):
+        raise ErrorConfig(f"{ident}: «pase» es la ruta de la app que lo acepta, como /api/entrar/timon")
     favorita = datos.get("favorita")
     return AppConfig(
         id=ident,
@@ -199,6 +220,8 @@ def _app(datos: dict[str, Any], posicion: int) -> AppConfig:
         color=color,
         favorita=bool(favorita) if favorita is not None else None,
         oculta=bool(datos.get("oculta", False)),
+        icono=_texto(datos.get("icono"), "icono"),
+        pase=pase,
         enlaces=enlaces,
     )
 
@@ -224,6 +247,8 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
         general.get("centinela_apps", "~/.config/centinela/apps")
     )
     config.centinela_url = _url(general.get("centinela_url"), "centinela_url")
+    if general.get("clave_de_centinela") and config.centinela_db:
+        config.clave_centinela = config.centinela_db.parent / "clave"
     config.copias = rutas.expandir(general.get("copias", "~/.local/share/copias"))
     config.docker = _texto(general.get("docker"), "docker") or "/var/run/docker.sock"
     config.unidades_sistema = _lista(general.get("unidades_sistema"), "unidades_sistema")

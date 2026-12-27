@@ -18,15 +18,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
-from . import atencion, bitacora, catalogo
+from . import atencion, bitacora, catalogo, pases, rutas
 from .almacen import Almacen
 from .claude import Claude, ErrorEncargo
 from .config import Config
+from .equipo import Equipo, ErrorEquipo
 from .fuentes import Fuente
 from .fuentes import git as fgit
 from .fuentes.centinela import FuenteCentinela, leer_apps
 from .fuentes.docker import ClienteDocker, FuenteCompose, FuenteConsumo, FuenteDiscoDocker, FuenteDocker
 from .fuentes.github import FuenteGitHub
+from .fuentes.iconos import FuenteIconos
 from .fuentes.imagenes import FuenteImagenes
 from .fuentes.sistema import FuenteSistema, memoria
 from .fuentes.systemd import FuenteSystemd
@@ -187,20 +189,21 @@ class Timon:
     """Junta configuración, base de datos, fuentes y estado. La web habla con esto."""
 
     def __init__(self, config: Config, almacen: Almacen, *, fuentes: list[Fuente] | None = None,
-                 escuchar_docker: bool = True) -> None:
+                 equipo: Equipo | None = None) -> None:
         self.config = config
         self.almacen = almacen
         self.estado = Estado()
         self.pendientes = Pendientes(almacen)
         self.docker = ClienteDocker(config.docker)
+        self.equipo = equipo or Equipo(self.docker)
         self.apps: list[dict[str, Any]] = []
         self.unidades_permitidas: set[str] = set()
         self._recalcular = threading.Lock()
         self._problemas: list[str] = []
         self._despliegues_cache: dict[tuple[str, str, str], int] = {}
         self._parar = threading.Event()
-        self._escuchar_docker = escuchar_docker
-        self._fuente_git = fgit.FuenteGit(config.proyectos, config.repos_extra, config.fetch_minutos)
+        self._escuchar_docker = fuentes is None
+        self.iconos = FuenteIconos(lambda: self.apps, rutas.carpeta_iconos())
         self.planificador = Planificador(fuentes if fuentes is not None else self._fuentes(), self.estado,
                                          self._al_terminar)
         self.claude = Claude(config, almacen, self.estado.emitir, self.contexto_claude)
@@ -215,8 +218,9 @@ class Timon:
             FuenteCompose(self.docker),
             FuenteDiscoDocker(self.docker),
             FuenteSystemd(c.unidades_usuario, self._unidades_sistema()),
-            self._fuente_git,
+            fgit.FuenteGit(c.proyectos, c.repos_extra, c.fetch_minutos),
             FuentePuertos(),
+            self.iconos,
         ]
         if c.centinela_db and c.centinela_db.exists():
             fuentes.append(FuenteCentinela(c.centinela_db, c.centinela_apps))
@@ -329,7 +333,7 @@ class Timon:
             self.almacen.recordar(clave, resumen)
         for evento in eventos:
             guardado = self.almacen.anotar(evento["nivel"], evento["tipo"], evento["texto"], evento.get("app"),
-                                           evento.get("detalle"))
+                                           evento.get("detalle"), evento.get("ts"))
             self.estado.emitir("bitacora", guardado)
 
     def _despliegues(self, instantanea: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -381,7 +385,8 @@ class Timon:
         self.unidades_permitidas = {u["nombre"] for u in datos("systemd").get("unidades", []) if u["usuario"]}
         despliegues = self._despliegues(instantanea)
         abiertos = self.pendientes.abiertos()
-        contexto = atencion.Contexto(self.config, self.apps, instantanea, abiertos, despliegues)
+        contexto = atencion.Contexto(self.config, self.apps, instantanea, abiertos, despliegues,
+                                     clave_debil=bool(self.almacen.recuerdo("clave_debil")))
         todos = atencion.calcular(contexto)
         silencios = self._silencios()
         visibles, silenciados = [], []
@@ -440,6 +445,7 @@ class Timon:
             propios = por_app.get(app["id"], [])
             caidas = [a for a in propios if a["categoria"] == "caida" and a["nivel"] == "critico"]
             app["estado"] = "caido" if caidas else ("aviso" if any(a["categoria"] == "caida" for a in propios) else "ok")
+            app["problema"] = None if not caidas else "no responde" if any(a["no_responde"] for a in caidas) else "con fallos"
             lista = [c for c in comprobaciones if c["app"] == (app.get("centinela") or app["id"])]
             mios = [contenedores[n] for n in app["contenedores"] if n in contenedores]
             if not lista and not mios and not app["unidades"]:
@@ -462,6 +468,13 @@ class Timon:
             app["barras"] = (centinela.get("barras_app") or {}).get(app.get("centinela") or "")
             app["disponibilidad"] = (centinela.get("disponibilidad_7d") or {}).get(app.get("centinela") or "")
             app["publico"] = (publicos.get("sondeos") or {}).get(app["id"])
+            icono = self.iconos.indice.get(app["id"])
+            app["icono"] = {"url": f"/iconos/{app['id']}?v={icono['version']}", "forma": icono["forma"]} if icono else None
+            # Lo que necesita el índice: si se puede abrir, y si para eso hay que estar en el propio equipo.
+            app["se_abre"] = bool(app.get("url") or (app.get("local") and app["grupo"] != "Infraestructura"))
+            app["es_timon"] = catalogo.es_el_panel(app, self.config)
+            app["solo_aqui"] = not app.get("url") and catalogo.es_de_este_equipo(app.get("local"))
+            app["con_pase"] = bool(app.get("pase") and pases.secreto(app["id"]))
 
     def _silencios(self) -> dict[str, dict[str, Any]]:
         ahora = int(time.time())
@@ -498,11 +511,17 @@ class Timon:
         with self._recalcular:
             self._componer(self.estado.instantanea())
 
+    def anotar_clave_debil(self, debil: bool) -> None:
+        if debil != bool(self.almacen.recuerdo("clave_debil")):
+            self.almacen.recordar("clave_debil", debil)
+            self.recomponer()
+
     def metricas_vivas(self) -> dict[str, Any]:
         sistema = (self.estado.instantanea().get("sistema") or {}).get("datos") or {}
         red = sistema.get("red") or {}
         return {
             "ts": time.time(),
+            "revisado": ((self.estado.instantanea().get("centinela") or {}).get("datos") or {}).get("ultima_ronda"),
             "cpu": sistema.get("cpu"),
             "carga": sistema.get("carga"),
             "nucleos": sistema.get("nucleos"),
@@ -514,6 +533,11 @@ class Timon:
             "subida": red.get("subida"),
             "contenedores": self._consumo(),
         }
+
+    def icono(self, app: str) -> tuple[bytes, str, str] | None:
+        """El icono guardado de una app: contenido, tipo y versión."""
+        leido = self.iconos.leer(app)
+        return (*leido, self.iconos.indice[app]["version"]) if leido else None
 
     def _consumo(self) -> dict[str, Any]:
         datos = (self.estado.instantanea().get("consumo") or {}).get("datos") or {}
@@ -567,16 +591,18 @@ class Timon:
         return next((c for c in datos.get("contenedores", []) if c["nombre"] == nombre), None)
 
     def fetch(self, nombre: str | None = None) -> dict[str, str | None]:
-        if nombre:
-            repo = self.repo(nombre)
-            if not repo:
-                raise KeyError(nombre)
+        """Trae de GitHub un repo, o todos los que tengan remoto. Devuelve el error de cada uno."""
+        datos = (self.estado.instantanea().get("git") or {}).get("datos") or {}
+        repos = [r for r in datos.get("repos", []) if (r["nombre"] == nombre if nombre else r.get("remoto"))]
+
+        def uno(repo: dict[str, Any]) -> str | None:
             try:
-                fgit.fetch(Path(repo["ruta"]))
-                errores: dict[str, str | None] = {nombre: None}
-            except Exception as error:
-                errores = {nombre: str(error)}
-        else:
-            errores = self._fuente_git.fetch_todos()
+                self.equipo.traer(Path(repo["ruta"]))
+            except ErrorEquipo as error:
+                return str(error)
+            return None
+
+        with ThreadPoolExecutor(max_workers=4) as hilos:
+            errores = dict(zip([r["nombre"] for r in repos], hilos.map(uno, repos)))
         self.planificador.forzar("git")
         return errores

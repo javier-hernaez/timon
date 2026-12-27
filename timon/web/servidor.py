@@ -9,6 +9,8 @@ Defensas, además de la clave y las sesiones (ver seguridad.py):
   tampoco responde a peticiones de otras webs (Sec-Fetch-Site).
 - Cabeceras estrictas (CSP sin nada en línea, sin marcos, aislamiento entre
   orígenes), tope de conexiones a la vez y tiempo máximo para mandar la petición.
+- /abrir/<app> entrega a cada app un pase firmado (ver pases.py); es la única
+  página que puede mandar un formulario fuera, y solo a esa app.
 - Los encargos a Claude piden una clave aparte y solo se aceptan desde el propio
   equipo, la red de casa o Tailscale.
 """
@@ -16,11 +18,13 @@ Defensas, además de la clave y las sesiones (ver seguridad.py):
 from __future__ import annotations
 
 import gzip
+import html
 import ipaddress
 import json
 import logging
 import mimetypes
 import re
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -31,16 +35,19 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import __version__, rutas
+from .. import __version__, pases, rutas
 from ..claude import ErrorEncargo
-from ..fuentes import docker as fdocker
-from ..fuentes import git as fgit
-from ..fuentes import systemd as fsystemd
+from ..equipo import ErrorEquipo
+from ..fuentes.docker import nombre_valido
+from ..fuentes.systemd import unidad_valida
 from ..nucleo import Timon
 from ..pendientes import ErrorValidacion, analizar
 from ..seguridad import (
+    DURACION_EQUIPO,
     DURACION_SESION,
     MINIMO_PANEL,
+    Cerradura,
+    Equipos,
     ErrorGuardia,
     GuardiaClaude,
     Limitador,
@@ -56,6 +63,7 @@ log = logging.getLogger("timon.web")
 
 ESTATICOS = Path(__file__).parent / "estaticos"
 COOKIE = "timon_sesion"
+COOKIE_EQUIPO = "timon_equipo"
 MAX_CUERPO = 64 * 1024
 MAX_SSE = 40
 MAX_CONEXIONES = 120
@@ -79,6 +87,30 @@ CABECERAS_SEGURIDAD = {
     "Origin-Agent-Cluster": "?1",
 }
 HSTS = "max-age=31536000"
+# La página que lleva el pase: se manda sola y no deja cargar nada más.
+CSP_ABRIR = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; "
+             "base-uri 'none'; form-action {origen}")
+CSP_ICONO = "default-src 'none'; style-src 'unsafe-inline'; sandbox"  # un SVG abierto suelto no puede ejecutar nada
+PAGINA_ABRIR = """<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{nombre}</title>
+<link rel="icon" href="/estaticos/iconos/icono.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/estaticos/css/abrir.css">
+</head>
+<body>
+<form method="post" action="{accion}">
+<input type="hidden" name="pase" value="{pase}">
+<p>Abriendo {nombre}…</p>
+<noscript><button>Entrar en {nombre}</button></noscript>
+</form>
+<script src="/estaticos/js/abrir.js"></script>
+</body>
+</html>
+"""
 REDES_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 COMPRIMIBLES = ("application/json", "text/", "application/javascript", "image/svg+xml", "application/manifest+json")
 
@@ -167,13 +199,13 @@ class Peticion:
 
 class Respuesta:
     def __init__(self, cuerpo: Any = None, estado: int = 200, tipo: str | None = None,
-                 cabeceras: dict[str, str] | None = None) -> None:
+                 cabeceras: dict[str, str | list[str]] | None = None) -> None:
         self.estado = estado
         self.cabeceras = cabeceras or {}
         if isinstance(cuerpo, bytes):
             self.cuerpo = cuerpo
             self.tipo = tipo or "application/octet-stream"
-        elif cuerpo is None and estado in (204, 304):
+        elif cuerpo is None and estado in (204, 303, 304):
             self.cuerpo = b""
             self.tipo = tipo or "text/plain"
         else:
@@ -189,8 +221,10 @@ class Api:
 
     def __init__(self, timon: Timon) -> None:
         self.timon = timon
-        self.sesiones = Sesiones(timon.almacen)
+        self.cerradura = Cerradura(rutas.fichero_clave(), timon.config.clave_centinela)
+        self.sesiones = Sesiones(timon.almacen, self.cerradura)
         self.limitador = Limitador(timon.almacen)
+        self.equipos = Equipos(rutas.fichero_secreto())
         self.guardia = GuardiaClaude(timon.almacen, rutas.fichero_clave_claude())
         self.hosts: set[str] = set()
         self.sse_activos = threading.BoundedSemaphore(MAX_SSE)
@@ -203,10 +237,14 @@ class Api:
     def _registrar(self) -> None:
         r = self._ruta
         r("GET", "/salud", Api.salud, False)
+        r("GET", r"/abrir/(?P<app>[a-z0-9._-]+)", Api.abrir, False)
+        r("GET", r"/iconos/(?P<app>[a-z0-9._-]+)", Api.icono)
         r("GET", "/api/sesion", Api.sesion, False)
         r("POST", "/api/entrar", Api.entrar, False)
         r("POST", "/api/salir", Api.salir, False)
         r("POST", "/api/clave", Api.clave, False)
+        r("GET", "/api/sesiones", Api.lista_sesiones)
+        r("POST", "/api/sesiones/cerrar-otras", Api.cerrar_otras)
         r("GET", "/api/estado", Api.estado)
         r("GET", "/api/metricas", Api.metricas)
         r("GET", "/api/consumo", Api.consumo)
@@ -257,66 +295,113 @@ class Api:
     def sesion(self, peticion: Peticion) -> Respuesta:
         return Respuesta({
             "autenticado": self.sesion_valida(peticion),
-            "tiene_clave": leer_clave(rutas.fichero_clave()) is not None,
+            "tiene_clave": self.cerradura.puesta,
+            "clave_de_centinela": self.cerradura.es_de_centinela,
             "local": peticion.es_local,
             "version": __version__,
         })
 
-    def _galleta(self, peticion: Peticion, valor: str, edad: int) -> str:
-        partes = [f"{COOKIE}={valor}", "Path=/", "HttpOnly", "SameSite=Strict", f"Max-Age={edad}"]
+    @staticmethod
+    def _galleta(peticion: Peticion, valor: str, edad: int, nombre: str = COOKIE) -> str:
+        partes = [f"{nombre}={valor}", "Path=/", "HttpOnly", "SameSite=Strict", f"Max-Age={edad}"]
         if peticion.https:
             partes.append("Secure")
         return "; ".join(partes)
 
+    def _abrir_sesion(self, peticion: Peticion) -> Respuesta:
+        """Sesión nueva, y la marca de que en este equipo ya se ha entrado alguna vez."""
+        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), peticion.ip)
+        marca = peticion.cookies.get(COOKIE_EQUIPO)
+        if not self.equipos.reconocer(marca):
+            marca = self.equipos.nuevo()
+        return Respuesta({"ok": True}, cabeceras={"Set-Cookie": [
+            self._galleta(peticion, token, DURACION_SESION), self._galleta(peticion, str(marca), DURACION_EQUIPO, COOKIE_EQUIPO)]})
+
     def entrar(self, peticion: Peticion) -> Respuesta:
-        ip = peticion.ip
-        espera = self.limitador.bloqueado(ip)
+        ip, equipo = peticion.ip, self.equipos.reconocer(peticion.cookies.get(COOKIE_EQUIPO))
+        espera = self.limitador.bloqueado(ip, equipo)
         if espera:
             minutos = max(1, round(espera / 60))
             raise ErrorHTTP(429, f"Demasiados intentos. Prueba otra vez dentro de {minutos} min.")
-        guardada = leer_clave(rutas.fichero_clave())
-        if not guardada:
-            raise ErrorHTTP(409, "Todavía no hay clave. Créala con: python3 -m timon clave")
+        if not self.cerradura.puesta:
+            raise ErrorHTTP(409, "Todavía no hay contraseña. Créala con: python3 -m timon clave")
         clave = str(peticion.json().get("clave") or "")
-        if not clave or len(clave) > 1024 or not comprobar_clave(clave, guardada):
-            self.limitador.fallo(ip)
-            self.timon.almacen.anotar("aviso", "seguridad", f"Intento de entrar con una clave mala desde {ip}", detalle={"ip": ip})
+        if not self.cerradura.abre(clave):
+            self.limitador.fallo(ip, equipo)
+            self.timon.almacen.anotar("aviso", "seguridad", f"Intento de entrar con una contraseña mala desde {ip}", detalle={"ip": ip})
             time.sleep(0.4)
-            raise ErrorHTTP(401, "Esa clave no es.")
-        self.limitador.exito(ip)
-        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), ip)
+            raise ErrorHTTP(401, "Esa no es la contraseña.")
+        self.limitador.exito(ip, equipo)
         self.timon.almacen.anotar("info", "seguridad", f"Entrada en Timón desde {ip}",
                                   detalle={"ip": ip, "navegador": peticion.cabeceras.get("User-Agent", "")[:200]})
-        return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, token, DURACION_SESION)})
+        # A la de Centinela no le pone requisitos Timón, y desde aquí abre todas las apps: si es débil, se avisa.
+        self.timon.anotar_clave_debil(self.cerradura.es_de_centinela and bool(problemas_clave(clave, MINIMO_PANEL)))
+        return self._abrir_sesion(peticion)
 
     def salir(self, peticion: Peticion) -> Respuesta:
         self.sesiones.cerrar(peticion.cookies.get(COOKIE))
         return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, "", 0)})
 
+    def lista_sesiones(self, peticion: Peticion) -> Respuesta:
+        return Respuesta({"sesiones": self.sesiones.lista(peticion.cookies.get(COOKIE))})
+
+    def cerrar_otras(self, peticion: Peticion) -> Respuesta:
+        cerradas = self.sesiones.cerrar_todas(menos=peticion.cookies.get(COOKIE))
+        self.timon.almacen.anotar("info", "seguridad", f"Cerradas las demás sesiones de Timón desde {peticion.ip}",
+                                  detalle={"ip": peticion.ip})
+        return Respuesta({"cerradas": cerradas})
+
     def clave(self, peticion: Peticion) -> Respuesta:
+        if self.cerradura.es_de_centinela:
+            raise ErrorHTTP(409, "La contraseña es la de Centinela. Se cambia en la terminal: python3 -m centinela clave")
         datos = peticion.json()
         nueva = str(datos.get("nueva") or "")
-        guardada = leer_clave(rutas.fichero_clave())
-        if guardada:
+        if self.cerradura.puesta:
             if not self.sesion_valida(peticion):
                 raise ErrorHTTP(401, "Entra primero.")
-            if not comprobar_clave(str(datos.get("actual") or ""), guardada):
-                raise ErrorHTTP(403, "La clave actual no es correcta.")
+            if not self.cerradura.abre(str(datos.get("actual") or "")):
+                raise ErrorHTTP(403, "La contraseña actual no es correcta.")
         elif not peticion.es_local:
-            raise ErrorHTTP(403, "La primera clave solo se puede crear desde el propio equipo.")
+            raise ErrorHTTP(403, "La primera contraseña solo se puede crear desde el propio equipo.")
         problemas = problemas_clave(nueva, MINIMO_PANEL)
         if problemas:
-            raise ErrorHTTP(400, f"La clave {problemas[0]}.")
+            raise ErrorHTTP(400, f"La contraseña {problemas[0]}.")
         de_claude = leer_clave(rutas.fichero_clave_claude())
         if de_claude and comprobar_clave(nueva, de_claude):
-            raise ErrorHTTP(400, "La clave del panel tiene que ser distinta de la de Claude.")
-        guardar_clave(rutas.fichero_clave(), nueva)
-        if guardada:
-            self.sesiones.cerrar_todas()
-        self.timon.almacen.anotar("aviso", "seguridad", f"Clave del panel cambiada desde {peticion.ip}; sesiones cerradas",
+            raise ErrorHTTP(400, "La contraseña del panel tiene que ser distinta de la de Claude.")
+        guardar_clave(rutas.fichero_clave(), nueva)  # las sesiones abiertas con la anterior dejan de valer
+        self.timon.almacen.anotar("aviso", "seguridad", f"Contraseña del panel cambiada desde {peticion.ip}; sesiones cerradas",
                                   detalle={"ip": peticion.ip})
-        token = self.sesiones.crear(peticion.cabeceras.get("User-Agent", ""), peticion.ip)
-        return Respuesta({"ok": True}, cabeceras={"Set-Cookie": self._galleta(peticion, token, DURACION_SESION)})
+        return self._abrir_sesion(peticion)
+
+    # ---------------------------------------------------------------- abrir
+    def abrir(self, peticion: Peticion) -> Respuesta:
+        """Lleva a la app; si sabe recibir un pase, ya con la sesión iniciada."""
+        ident = peticion.parametros["app"]
+        app = next((a for a in self.timon.apps if a["id"] == ident), None)
+        destino = (app.get("url") or app.get("local")) if app else None
+        if not app or not destino or not self.sesion_valida(peticion) or (app["solo_aqui"] and not peticion.es_local):
+            # La web pide la contraseña y vuelve aquí, o explica por qué no se puede abrir.
+            return self.estatico("index.html")
+        secreto = pases.secreto(ident) if app.get("pase") else None
+        if not secreto:
+            return Respuesta(None, 303, cabeceras={"Location": destino})
+        log.info("pase para %s, pedido desde %s", ident, peticion.ip)
+        pagina = PAGINA_ABRIR.format(nombre=html.escape(app["nombre"]), accion=html.escape(pases.origen(destino) + app["pase"]),
+                                     pase=pases.firmar(secreto, destino))
+        return Respuesta(pagina.encode(), tipo="text/html; charset=utf-8", cabeceras={
+            "Content-Security-Policy": CSP_ABRIR.format(origen=pases.origen(destino)),
+            # Con no-referrer el navegador mandaría «Origin: null», y hay apps que rechazan eso sin mirar el pase.
+            "Referrer-Policy": "strict-origin"})
+
+    def icono(self, peticion: Peticion) -> Respuesta:
+        icono = self.timon.icono(peticion.parametros["app"])
+        if not icono:
+            raise ErrorHTTP(404, "Esa app no tiene icono.")
+        datos, tipo, version = icono
+        fijo = peticion.consulta.get("v") == version
+        return Respuesta(datos, tipo=tipo, cabeceras={
+            "Content-Security-Policy": CSP_ICONO, "Cache-Control": "private, max-age=31536000, immutable" if fijo else "no-cache"})
 
     # -------------------------------------------------------------- estado
     def estado(self, peticion: Peticion) -> Respuesta:
@@ -337,7 +422,7 @@ class Api:
 
     def consumo(self, peticion: Peticion) -> Respuesta:
         horas, paso = self._periodo(peticion)
-        return Respuesta({"contenedores": self.timon.almacen.consumos(int(time.time()) - horas * 3600, paso)})
+        return Respuesta(self.timon.almacen.consumos(int(time.time()) - horas * 3600, paso))
 
     def metricas(self, peticion: Peticion) -> Respuesta:
         horas, paso = self._periodo(peticion)
@@ -370,20 +455,13 @@ class Api:
         fichero = next((f for f in repo.get("cambios", {}).get("ficheros", []) if f["ruta"] == ruta), None)
         if not fichero:
             raise ErrorHTTP(404, "Ese fichero ya no tiene cambios.")
-        carpeta = Path(repo["ruta"])
-        try:
-            if fichero["tipo"] == "nuevo":
-                return Respuesta(fgit.contenido_nuevo(carpeta, ruta))
-            preparado = peticion.consulta.get("preparado") == "1"
-            return Respuesta({"tipo": "diff", "diff": fgit.diferencias(carpeta, ruta, preparado)})
-        except (OSError, ValueError, fgit.OrdenFallida) as error:
-            raise ErrorHTTP(500, str(error)) from error
+        return Respuesta(self.timon.equipo.cambios(Path(repo["ruta"]), fichero, peticion.consulta.get("preparado") == "1"))
 
     def commit(self, peticion: Peticion) -> Respuesta:
         repo = self._repo(peticion.parametros["repo"])
         try:
-            return Respuesta(fgit.commit(Path(repo["ruta"]), peticion.parametros["sha"]))
-        except (ValueError, fgit.OrdenFallida) as error:
+            return Respuesta(self.timon.equipo.commit(Path(repo["ruta"]), peticion.parametros["sha"]))
+        except ErrorEquipo as error:
             raise ErrorHTTP(404, str(error)) from error
 
     # ---------------------------------------------------- docker y systemd
@@ -395,35 +473,26 @@ class Api:
 
     def registros_contenedor(self, peticion: Peticion) -> Respuesta:
         nombre = peticion.parametros["nombre"]
-        if not fdocker.nombre_valido(nombre) or not self.timon.contenedor(nombre):
+        if not nombre_valido(nombre) or not self.timon.contenedor(nombre):
             raise ErrorHTTP(404, f"No hay ningún contenedor «{nombre}».")
-        try:
-            return Respuesta({"lineas": self.timon.docker.registros(nombre, self._lineas(peticion))})
-        except fdocker.ErrorDocker as error:
-            raise ErrorHTTP(502, str(error)) from error
+        return Respuesta({"lineas": self.timon.equipo.registros_contenedor(nombre, self._lineas(peticion))})
 
     def registros_unidad(self, peticion: Peticion) -> Respuesta:
         nombre = peticion.parametros["nombre"]
         usuario = peticion.consulta.get("usuario", "1") == "1"
         conocidas = {(u["nombre"], u["usuario"]) for u in self.timon.estado.publico.get("unidades", [])}
-        if not fsystemd.unidad_valida(nombre) or (nombre, usuario) not in conocidas:
+        if not unidad_valida(nombre) or (nombre, usuario) not in conocidas:
             raise ErrorHTTP(404, f"No vigilo ningún servicio «{nombre}».")
-        try:
-            return Respuesta({"lineas": fsystemd.registro(nombre, usuario, self._lineas(peticion))})
-        except fsystemd.OrdenFallida as error:
-            raise ErrorHTTP(502, str(error)) from error
+        return Respuesta({"lineas": self.timon.equipo.registros_unidad(nombre, usuario, self._lineas(peticion))})
 
     def accion_contenedor(self, peticion: Peticion) -> Respuesta:
         nombre, accion = peticion.parametros["nombre"], peticion.parametros["accion"]
-        contenedor = self.timon.contenedor(nombre) if fdocker.nombre_valido(nombre) else None
+        contenedor = self.timon.contenedor(nombre) if nombre_valido(nombre) else None
         if not contenedor:
             raise ErrorHTTP(404, f"No hay ningún contenedor «{nombre}».")
         if accion == "eliminar" and (contenedor["estado"] == "running" or contenedor["proyecto"]):
             raise ErrorHTTP(409, "Solo se pueden eliminar desde aquí contenedores parados que no son de ningún proyecto.")
-        try:
-            self.timon.docker.accion(nombre, accion)
-        except fdocker.ErrorDocker as error:
-            raise ErrorHTTP(502, str(error)) from error
+        self.timon.equipo.accion_contenedor(nombre, accion)
         verbo = {"reiniciar": "reiniciado", "arrancar": "arrancado", "parar": "parado", "eliminar": "eliminado"}[accion]
         self.timon.almacen.anotar("info", "accion", f"Has {verbo} {nombre} desde Timón",
                                   next((a["id"] for a in self.timon.apps if nombre in a["contenedores"]), None))
@@ -432,12 +501,9 @@ class Api:
 
     def accion_unidad(self, peticion: Peticion) -> Respuesta:
         nombre, accion = peticion.parametros["nombre"], peticion.parametros["accion"]
-        if not fsystemd.unidad_valida(nombre) or nombre not in self.timon.unidades_permitidas:
+        if not unidad_valida(nombre) or nombre not in self.timon.unidades_permitidas:
             raise ErrorHTTP(404, f"No puedo tocar «{nombre}»: solo los servicios de tu usuario que vigilo.")
-        try:
-            fsystemd.accion(nombre, accion, usuario=True)
-        except fsystemd.OrdenFallida as error:
-            raise ErrorHTTP(502, str(error)) from error
+        self.timon.equipo.accion_unidad(nombre, accion)
         verbo = {"reiniciar": "reiniciado", "arrancar": "arrancado", "parar": "parado"}[accion]
         self.timon.almacen.anotar("info", "accion", f"Has {verbo} {nombre} desde Timón")
         self.timon.planificador.forzar("systemd")
@@ -540,11 +606,12 @@ class Api:
     def guardar_preferencias(self, peticion: Peticion) -> Respuesta:
         datos = peticion.json()
         actuales = self.timon.almacen.recuerdo("preferencias") or {}
-        if "favoritas" in datos:
-            favoritas = datos["favoritas"]
-            if not isinstance(favoritas, list) or not all(isinstance(x, str) and len(x) < 80 for x in favoritas):
-                raise ErrorHTTP(400, "favoritas tiene que ser una lista de ids.")
-            actuales["favoritas"] = favoritas[:60]
+        for clave in ("orden", "ocultas"):  # del índice de apps
+            if clave in datos:
+                lista = datos[clave]
+                if not isinstance(lista, list) or not all(isinstance(x, str) and len(x) < 80 for x in lista):
+                    raise ErrorHTTP(400, f"{clave} tiene que ser una lista de ids.")
+                actuales[clave] = lista[:200]
         self.timon.almacen.recordar("preferencias", actuales)
         return Respuesta(actuales)
 
@@ -646,6 +713,30 @@ class Api:
         except ErrorEncargo as error:
             raise ErrorHTTP(404, str(error)) from error
 
+    # ------------------------------------------------------------------ web
+    def web(self, peticion: Peticion) -> Respuesta:
+        ruta = peticion.ruta
+        if ruta in ("/sw.js", "/manifest.webmanifest", "/favicon.ico"):
+            return self.estatico(ruta.lstrip("/").replace("favicon.ico", "iconos/icono.svg"))
+        if ruta.startswith("/estaticos/"):
+            return self.estatico(ruta.removeprefix("/estaticos/"))
+        return self.estatico("index.html")  # es una sola página; el resto de rutas las resuelve el navegador
+
+    @staticmethod
+    def estatico(relativa: str) -> Respuesta:
+        destino = (ESTATICOS / relativa).resolve()
+        if not destino.is_relative_to(ESTATICOS.resolve()) or not destino.is_file():
+            raise ErrorHTTP(404, "No existe.")
+        tipo = mimetypes.guess_type(destino.name)[0] or "application/octet-stream"
+        if destino.suffix == ".js":
+            tipo = "text/javascript"
+        elif destino.suffix == ".webmanifest":
+            tipo = "application/manifest+json"
+        if tipo.startswith("text/") or tipo.endswith(("json", "javascript")):
+            tipo += "; charset=utf-8"
+        cache = "no-cache" if relativa in ("index.html", "sw.js") or destino.suffix in (".js", ".css") else "public, max-age=604800"
+        return Respuesta(destino.read_bytes(), tipo=tipo, cabeceras={"Cache-Control": cache})
+
     # ------------------------------------------------------------------ SSE
     def eventos(self, manejador: "Manejador", peticion: Peticion) -> None:
         if not self.sse_activos.acquire(blocking=False):
@@ -703,14 +794,12 @@ class Manejador(BaseHTTPRequestHandler):
         if comprimir:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
-        for clave, valor in CABECERAS_SEGURIDAD.items():
-            self.send_header(clave, valor)
         if self.headers.get("X-Forwarded-Proto") == "https" or '"https"' in (self.headers.get("CF-Visitor") or ""):
             self.send_header("Strict-Transport-Security", HSTS)
-        if "Cache-Control" not in respuesta.cabeceras:
-            self.send_header("Cache-Control", "no-store")
-        for clave, valor in respuesta.cabeceras.items():
-            self.send_header(clave, valor)
+        # Las de la respuesta sustituyen a las generales: dos CSP a la vez se aplicarían las dos.
+        for clave, valor in {**CABECERAS_SEGURIDAD, "Cache-Control": "no-store", **respuesta.cabeceras}.items():
+            for uno in valor if isinstance(valor, list) else [valor]:
+                self.send_header(clave, uno)
         self.end_headers()
         if not cabeza and respuesta.estado not in (204, 304):
             self.wfile.write(cuerpo)
@@ -747,11 +836,6 @@ class Manejador(BaseHTTPRequestHandler):
                     raise ErrorHTTP(401, "Entra primero.")
                 self.api.eventos(self, peticion)
                 return
-            if not peticion.ruta.startswith("/api/") and peticion.ruta != "/salud":
-                if metodo != "GET":
-                    raise ErrorHTTP(405, "Método no permitido.")
-                self.responder(self._estatico(peticion), cabeza)
-                return
             permitidos = set()
             for metodo_ruta, patron, funcion, sesion in self.api.rutas:
                 coincidencia = patron.match(peticion.ruta)
@@ -765,11 +849,15 @@ class Manejador(BaseHTTPRequestHandler):
                 peticion.parametros = coincidencia.groupdict()
                 self.responder(funcion(self.api, peticion), cabeza)
                 return
-            if permitidos:
+            if permitidos or (metodo != "GET" and not peticion.ruta.startswith("/api/")):
                 raise ErrorHTTP(405, "Método no permitido.")
-            raise ErrorHTTP(404, "No existe.")
+            if peticion.ruta.startswith("/api/"):
+                raise ErrorHTTP(404, "No existe.")
+            self.responder(self.api.web(peticion), cabeza)
         except ErrorHTTP as error:
             self.responder(Respuesta({"error": error.mensaje}, error.estado), cabeza)
+        except ErrorEquipo as error:
+            self.responder(Respuesta({"error": str(error)}, 502), cabeza)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
@@ -791,27 +879,6 @@ class Manejador(BaseHTTPRequestHandler):
             if host and host != peticion.cabeceras.get("Host"):
                 raise ErrorHTTP(403, "Origen no permitido.")
 
-    def _estatico(self, peticion: Peticion) -> Respuesta:
-        ruta = peticion.ruta
-        if ruta in ("/sw.js", "/manifest.webmanifest", "/favicon.ico"):
-            relativa = ruta.lstrip("/").replace("favicon.ico", "iconos/icono.svg")
-        elif ruta.startswith("/estaticos/"):
-            relativa = ruta.removeprefix("/estaticos/")
-        else:
-            relativa = "index.html"  # la web es una sola página; el resto de rutas las resuelve el navegador
-        destino = (ESTATICOS / relativa).resolve()
-        if not destino.is_relative_to(ESTATICOS.resolve()) or not destino.is_file():
-            raise ErrorHTTP(404, "No existe.")
-        tipo = mimetypes.guess_type(destino.name)[0] or "application/octet-stream"
-        if destino.suffix == ".js":
-            tipo = "text/javascript"
-        elif destino.suffix == ".webmanifest":
-            tipo = "application/manifest+json"
-        if tipo.startswith("text/") or tipo.endswith(("json", "javascript")):
-            tipo += "; charset=utf-8"
-        cache = "no-cache" if relativa in ("index.html", "sw.js") or destino.suffix in (".js", ".css") else "public, max-age=604800"
-        return Respuesta(destino.read_bytes(), tipo=tipo, cabeceras={"Cache-Control": cache})
-
 
 class Servidor(ThreadingHTTPServer):
     daemon_threads = True
@@ -821,6 +888,11 @@ class Servidor(ThreadingHTTPServer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._plazas = threading.BoundedSemaphore(MAX_CONEXIONES)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Un navegador que corta la conexión no es un fallo: sin esto, cada corte deja una traza en el registro.
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
 
     def process_request(self, request: Any, client_address: Any) -> None:
         # Un tope de conexiones a la vez: cada una es un hilo.
