@@ -1,3 +1,3 @@
 """Timón: un único panel para las apps, el código y el servidor de un equipo propio."""
 
-__version__ = "2.4.2"
+__version__ = "2.4.3"

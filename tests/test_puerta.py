@@ -100,6 +100,19 @@ class Avisos(unittest.TestCase):
         self.assertEqual((aviso["nivel"], aviso["titulo"]), ("aviso", "El servidor no tiene cortafuegos"))
         self.assertEqual(aviso["acciones"][0]["texto"], "sudo /srv/rompeolas/deploy/servidor.sh --aplicar")
 
+    def test_el_simulacro_tira_la_puerta_y_eso_no_es_una_caida(self) -> None:
+        def avisos(carpeta: str, despues: float, dura: int | None = 79) -> list[str]:
+            simulacro = {"momento": self.ahora - 600, "en_marcha": dura is None, "total": 17, "ejercicios": []}
+            puerta = {**self.puerta.estado(), "maniobras": simulacro if dura is None else {**simulacro, "dura": dura}}
+            ctx = self.contexto(puerta, docker={"contenedores": [
+                contenedor("rompeolas-puerta-1", "rompeolas", carpeta=carpeta, reinicios=7, iniciado=self.ahora - 600 + despues)]})
+            ctx.config.rompeolas = Path("/srv/rompeolas")
+            return [a["id"] for a in atencion.calcular(ctx)]
+        self.assertEqual(avisos("/srv/rompeolas/deploy", 40), [])
+        self.assertEqual(avisos("/srv/rompeolas/deploy", 40, dura=None), [])  # aún no ha acabado
+        for carpeta, despues in (("/srv/rompeolas/deploy", -30), ("/srv/rompeolas/deploy", 300), ("/srv/tienda", 40)):
+            self.assertEqual(avisos(carpeta, despues), ["reinicios:rompeolas-puerta-1"], (carpeta, despues))
+
     def test_lo_que_se_cierra_no_se_cuenta_como_caido(self) -> None:
         self.puerta.orden("cortar", ["tienda"])
         avisos = self.avisos(**self.caidas("tienda", "fotos"))

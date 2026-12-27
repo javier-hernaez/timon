@@ -1,5 +1,9 @@
 # Cambios
 
+## 2.4.3 (27-12-2026)
+
+- El simulacro de ataque tira la puerta a propósito para ver que vuelve sola. Ese reinicio ya no sale como una caída.
+
 ## 2.4.2 (27-12-2026)
 
 - En el móvil y con la red lenta, la lista de contenedores y las demás páginas del servidor ya no saltan al llegar las

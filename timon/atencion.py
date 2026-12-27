@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -205,6 +206,14 @@ def _sin_lo_cerrado(ctx: Contexto, avisos: list[dict[str, Any]]) -> list[dict[st
 
 
 # ------------------------------------------------------------------ caídas
+def _la_tira_el_simulacro(ctx: Contexto, c: dict[str, Any]) -> bool:
+    """El simulacro de ataque tira la puerta para ver que vuelve sola: ese reinicio no es una caída."""
+    raiz, simulacro = ctx.config.rompeolas, (ctx.datos("puerta") or {}).get("maniobras")
+    if not (raiz and simulacro and c["carpeta"] and Path(c["carpeta"]).is_relative_to(raiz)):
+        return False
+    return 0 <= c["iniciado"] - simulacro["momento"] <= (simulacro.get("dura") or 3600)
+
+
 def _contenedores(ctx: Contexto) -> list[dict[str, Any]]:
     avisos: list[dict[str, Any]] = []
     datos = ctx.datos("docker")
@@ -244,7 +253,8 @@ def _contenedores(ctx: Contexto) -> list[dict[str, Any]]:
                 app=app_id, detalle=c.get("salud_detalle") or "La comprobación de salud del contenedor falla.",
                 desde=c["iniciado"], acciones=acciones + [
                     {"tipo": "contenedor", "accion": "reiniciar", "contenedor": c["nombre"]}]))
-        elif c["estado"] == "running" and c["reinicios"] and c["iniciado"] and ctx.ahora - c["iniciado"] < 86400:
+        elif (c["estado"] == "running" and c["reinicios"] and c["iniciado"] and ctx.ahora - c["iniciado"] < 86400
+              and not _la_tira_el_simulacro(ctx, c)):
             avisos.append(_aviso(
                 f"reinicios:{c['nombre']}", "aviso", "caida", f"{c['nombre']} se ha reiniciado solo", app=app_id,
                 detalle=f"{n(c['reinicios'], 'reinicio')} desde que se creó; el último {hace(c['iniciado'], ctx.ahora)}.",
