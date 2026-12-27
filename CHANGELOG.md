@@ -1,5 +1,10 @@
 # Cambios
 
+## 2.4.0 (27-12-2026)
+
+- Seguridad dice qué contenedores llevan dentro fallos ya publicados que tienen arreglo, cuántos y desde cuándo. Rompeolas
+  lo mira cada semana y avisa de lo que no puede esperar; también se puede mirar en el momento.
+
 ## 2.3.0 (27-12-2026)
 
 - Los simulacros se ven en Seguridad, y desde ahí se repiten: el de un ataque, que hace Rompeolas, y el de restaurar la
