@@ -115,6 +115,8 @@ dan órdenes.
   qué hay que hacer hasta volver a abrir.
 - **Simulacros.** Cómo ha ido el último de un ataque y el último de restaurar la
   copia de seguridad, ejercicio a ejercicio, y un botón para repetirlos.
+- **Fallos conocidos.** Qué contenedores llevan dentro fallos ya publicados que
+  tienen arreglo. Lo mira Rompeolas cada semana.
 - **Tus equipos** son los navegadores con los que has entrado en Timón. A esos
   no se les cierra nunca la puerta.
 

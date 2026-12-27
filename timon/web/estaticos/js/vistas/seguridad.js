@@ -1,4 +1,5 @@
-// Seguridad: la puerta por la que pasan las webs. A quién ha parado, con qué se corta un ataque, cómo han ido los simulacros y quién vigila.
+// Seguridad: la puerta por la que pasan las webs. A quién ha parado, con qué se corta un ataque, cómo han ido los simulacros, qué hay que
+// actualizar y quién vigila.
 import { html, useEffect, useMemo, useState } from "../preact.js";
 import { anotarTocado, api, avisar, cargarEstado, useEstado, usePeriodico } from "../almacen.js";
 import { conConfirmacion } from "../llaves.js";
@@ -10,6 +11,7 @@ import { BarrasHoras, DIA } from "../componentes/graficas.js";
 import { duracion, fecha, hora, host, listaY, pais, plural } from "../formato.js";
 
 const HORA = 3600;
+const CABEN = 6;  // filas de una lista antes de «ver más»
 const numero = (n) => n.toLocaleString("es-ES");
 const mayuscula = (texto) => texto.replace(/^./, (l) => l.toUpperCase());
 
@@ -191,6 +193,52 @@ function Simulacros({ d: { simulacros }, unidades, releer }) {
   </section>`;
 }
 
+// ---------------------------------------------------------- fallos conocidos
+const REVISION = "rompeolas-revision.service";
+
+// El arreglo puede estar en varias versiones, «1.24.13, 1.25.7»: interesa el de la rama que se tiene.
+function arregladoEn({ tiene, arreglo }) {
+  const rama = (version) => version.replace(/^v/, "").split(".", 2).join(".");
+  const versiones = arreglo.split(/,\s*/);
+  return versiones.find((v) => rama(v) === rama(tiene)) || versiones[0];
+}
+
+// Una imagen con fallos: de quién es, cuántos lleva y el peor de ellos.
+function FilaFallos({ imagen: { contenedores, criticos, altos, desde, peores: [peor] }, apps }) {
+  const nombres = [...new Set(contenedores.map((c) => apps.find((a) => a.contenedores.includes(c))?.nombre || c))];
+  const cuantos = listaY([criticos > 0 && plural(criticos, "crítico"), altos > 0 && plural(altos, "serio")]);
+  return html`<li class="fila"><div class="fila__texto"><p class="fila__nombre">${listaY(nombres)}</p>
+    <p>${criticos ? html`<${Situacion} nivel="aviso">${cuantos}<//>` : cuantos}, <span class="nota">desde ${fecha(desde).replace(/ a las .*/, "")}</span></p>
+    <p class="nota">${contenedores.length > 1 || nombres[0] !== contenedores[0] ? `En ${listaY(contenedores)}. ` : ""}${criticos + altos > 1 ? "Por ejemplo, " : ""}<span translate="no">${peor.paquete} ${peor.tiene}</span>: arreglado en la ${arregladoEn(peor)} (${peor.id}).</p></div></li>`;
+}
+
+function Fallos({ revision, datos: { unidades, apps }, releer }) {
+  const [todas, setTodas] = useState(false);
+  const [ocupado, lanzar] = useAccion();
+  const ficha = unidades.find((u) => u.nombre === REVISION);
+  if (!revision && !ficha) return null;
+  const siguiente = unidades.find((u) => u.nombre === ficha?.programada)?.siguiente;
+  const { imagenes = [], sin_mirar: sinMirar = [], momento } = revision || {};
+  const cuantos = (lista) => lista.reduce((s, i) => s + i.contenedores.length, 0);
+  const con = imagenes.filter((i) => i.peores.length);
+  const mirando = ficha?.activo === "activating";
+  const mirar = () => lanzar("mirar", async () => {
+    await api(`/api/unidades/${REVISION}/arrancar`, { metodo: "POST" });
+    avisar("Mirando los contenedores. Tarda unos minutos.");
+    releer();
+  });
+  return html`<section id="fallos"><h2>Fallos conocidos</h2>
+    <p>Casi todos los ataques prueban fallos ya publicados contra programas que nadie ha puesto al día. Cada semana se mira cuáles llevan dentro los contenedores en marcha.</p>
+    <div class="fila"><div class="fila__texto">
+      <p>${mirando ? html`<span role="status">Mirando ahora.</span>` : !momento ? "Todavía no se ha mirado." : html`${con.length ? `Hay arreglo y falta ponerlo en ${cuantos(con)} de ${plural(cuantos(imagenes), "contenedor", "contenedores")}` : `Nada que arreglar en ${plural(cuantos(imagenes), "contenedor", "contenedores")}`}, mirados <${Tiempo} ts=${momento} />.`}</p>
+      ${sinMirar.map((que) => html`<p key=${que}><${Situacion} nivel="aviso">${mayuscula(que)}.<//></p>`)}
+      ${siguiente && html`<p class="nota">La próxima vez, ${fecha(siguiente)}.</p>`}</div>
+      ${ficha && html`<div class="fila__acciones"><${BotonAccion} ocupado=${Boolean(ocupado || mirando)} onClick=${mirar}>${mirando ? "En marcha" : "Mirar ahora"}<//></div>`}</div>
+    ${con.length > 0 && html`<ul class="lista">${con.slice(0, todas ? undefined : CABEN).map((i) => html`<${FilaFallos} key=${i.contenedores[0]} imagen=${i} apps=${apps} />`)}</ul>`}
+    ${con.length > CABEN && html`<button type="button" class="ver-mas" aria-expanded=${todas ? "true" : "false"} onClick=${() => setTodas(!todas)}>${todas ? "Ver solo las peores" : `Ver las ${con.length}`}</button>`}
+  </section>`;
+}
+
 // -------------------------------------------------------------- cada una
 function FilaWeb({ web, app, nombre, todas, mandar, ocupada }) {
   const cerrada = web.cortada || (todas.cortadas && !web.mando);
@@ -240,8 +288,6 @@ function Bloquear({ mandar, ocupada }) {
       <${BotonAccion} tipo="submit" ocupado=${ocupada("vetar", direccion.trim())}>Bloquear<//>
     </form></details>`;
 }
-
-const CABEN = 6;
 
 function Vetadas({ d, nombreDe, mandar, ocupada }) {
   const [todas, setTodas] = useState(false);
@@ -316,6 +362,7 @@ export function Seguridad() {
     ${listo && html`${d.emergencia && html`<${Pasos} emergencia=${d.emergencia} ...${comun} />`}
       <div class="dos"><${Prevencion} ...${comun} /><${Extincion} ...${comun} /></div>
       ${simulacros}
+      <${Fallos} revision=${d.revision} datos=${datos} releer=${releer} />
       <div class="dos">
         <div><${Webs} ...${comun} /><${Vetadas} ...${comun} /></div>
         <div><${Sucesos} ...${comun} /><${Equipos} ...${comun} /><${Vigilancia} ...${comun} /></div>

@@ -563,6 +563,8 @@ section + section, .grupo + .grupo { margin-top: 44px; }
 #prevencion h3 { margin-top: 26px; }
 #prevencion .grafica { height: 290px; margin-top: 4px; }
 #extincion .lista, #equipos .lista { margin-top: 8px; }
+#fallos > p { max-width: 78ch; }
+#fallos > .fila { margin-top: 8px; border-bottom: 0; }
 #extincion > p + p, #extincion .lista + p, #vigilancia .datos + p { margin-top: 12px; }
 .simulacros { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 28px 64px; align-items: start; margin-top: 14px; }
 .simulacro .fila { padding-bottom: 6px; border-bottom: 0; }

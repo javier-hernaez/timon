@@ -391,6 +391,10 @@ def _systemd() -> dict[str, Any]:
                fin_ejecucion=AHORA - 4 * DIA, memoria=None),
         unidad("rompeolas-simulacro.timer", "Simulacro de ataque de cada semana", sub="waiting", siguiente=AHORA + 3 * DIA, ultima=AHORA - 4 * DIA,
                activa="rompeolas-simulacro.service", ultimo_resultado="success", memoria=None),
+        unidad("rompeolas-revision.service", "Fallos conocidos en los contenedores", activo="inactive", sub="dead", tipo="oneshot", programada="rompeolas-revision.timer",
+               fin_ejecucion=AHORA - 4 * DIA + 2 * HORA, memoria=None),
+        unidad("rompeolas-revision.timer", "Fallos conocidos en los contenedores, cada semana", sub="waiting", siguiente=AHORA + 3 * DIA + 2 * HORA,
+               ultima=AHORA - 4 * DIA + 2 * HORA, activa="rompeolas-revision.service", ultimo_resultado="success", memoria=None),
         unidad("docker.service", "Docker", usuario=False, memoria=410 * 1024**2),
     ]), "del_escritorio": []}
 

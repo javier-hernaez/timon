@@ -617,6 +617,26 @@ class Navegador:
             expect(simulacro.locator(".ejercicios li").locator("visible=true")).to_have_count(1)
             expect(simulacro.locator(".ejercicios li").first).to_contain_text("El minero ha seguido funcionando 60 s.")
 
+    def test_los_fallos_conocidos(self) -> None:
+        fallos = self.ir("/seguridad#fallos").locator("#fallos")
+        expect(fallos).to_be_in_viewport()
+        expect(fallos).to_contain_text("Hay arreglo y falta ponerlo en 2 de 8 contenedores, mirados hace 4\u00a0días.")
+        expect(fallos.locator(".lista .fila")).to_have_count(1)
+        expect(fallos.locator(".lista .fila")).to_contain_text("En fotos-db-1 y tienda-db-1. Por ejemplo, openssl 3.5.1: arreglado en la 3.5.4 (CVE-2099-0142).")
+        expect(fallos.locator(".situacion--aviso")).to_have_count(0)  # sin nada crítico no se alarma a nadie
+        fallos.get_by_role("button", name="Mirar ahora").click()
+        expect(self.pagina.locator(".tostada")).to_contain_text("Tarda unos minutos")
+        peor = {**demo._PUERTA.revision["imagenes"][0]["peores"][0], "tiene": "v1.25.1", "arreglo": "1.24.13, 1.25.7", "critico": True}
+        grave = {**demo._PUERTA.revision["imagenes"][0], "contenedores": ["tienda-db-1"], "criticos": 2, "altos": 0, "peores": [peor]}
+        for revision, texto, senales in (({"imagenes": [grave], "sin_mirar": ["no se ha podido mirar redis:8: no hay sitio"]}, "2 críticos, desde", 2),
+                                         ({"imagenes": [grave], "sin_mirar": []}, "openssl v1.25.1: arreglado en la 1.25.7", 1),
+                                         ({"imagenes": [{**grave, "criticos": 0, "peores": []}], "sin_mirar": []}, "Nada que arreglar en 1 contenedor", 0)):
+            with mock.patch.object(demo._PUERTA, "revision", {**demo._PUERTA.revision, **revision}):
+                TIMON.releer_puerta()
+                self.ir("/seguridad")
+                expect(fallos).to_contain_text(texto)
+                expect(fallos.locator(".situacion--aviso")).to_have_count(senales)
+
     def test_lo_que_ya_se_ha_visto_deja_de_avisar(self) -> None:
         demo._PUERTA._suceso("grave", "intruso", "fotos", "Han entrado desde fuera")
         TIMON.releer_puerta()

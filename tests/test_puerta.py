@@ -162,6 +162,14 @@ class Avisos(unittest.TestCase):
         otra = self.avisos({**puerta, "sucesos": [suceso(10, "grave", "intruso", 1), *puerta["sucesos"]]})["puerta:intruso:tienda"]
         self.assertNotEqual(otra["huella"], intruso["huella"])
 
+    def test_cada_aviso_lleva_a_donde_se_explica(self) -> None:
+        for clase, sitio, titulo in (("maniobras", "simulacros", "El simulacro de ataque ha fallado"), ("revision", "fallos", "La revisión de la semana ha encontrado algo"),
+                                     ("cebo", "sucesos", "Alguien ha buscado claves en el servidor")):
+            self.puerta.sucesos.clear()
+            self.puerta._suceso("aviso", clase, "", "Lo que sea")
+            [aviso] = self.avisos().values()
+            self.assertEqual((aviso["titulo"], aviso["acciones"][0]["vista"]), (titulo, f"seguridad#{sitio}"))
+
     def test_si_no_se_puede_leer_se_dice(self) -> None:
         ctx = atencion.Contexto(config.desde_dict({}), APPS, {"puerta": {"datos": None, "error": "no existe la carpeta /x", "ts": self.ahora}})
         [aviso] = atencion.calcular(ctx)

@@ -84,7 +84,9 @@ _SUCESOS = {
     "minero": "Corría algo que no debería en el servidor", "cebo": "Alguien ha buscado claves en el servidor",
     "ssh": "Han entrado por SSH desde fuera de casa", "sudo": "Alguien ha fallado la contraseña de administrador",
     "simulacro": "La puerta no ha parado el ataque de prueba de cada día", "maniobras": "El simulacro de ataque ha fallado",
+    "revision": "La revisión de la semana ha encontrado algo",
 }
+_DONDE = {"maniobras": "#simulacros", "revision": "#fallos"}  # lo demás se ve en lo último que ha pasado
 # Lo que ya se entiende con su propio texto lo lleva de título; debajo va qué hacer.
 _QUE_HACER = {"puerto": "Si no has sido tú, en Servidor se ve qué programa es"}
 _GUARDIAS = (
@@ -169,7 +171,7 @@ def _sucesos(ctx: Contexto, datos: dict[str, Any]) -> list[dict[str, Any]]:
             f"puerta:{clase}:{ident}", "critico" if any(s["gravedad"] == "grave" for s in lista) else "aviso", "seguridad",
             titulo, app=app["id"] if app else None,
             detalle=_frases([detalle, f"Ha pasado {n(len(lista), 'vez', 'veces')}" if len(lista) > 1 else None]),
-            desde=ultimo["momento"], huella=str(ultimo["id"]), acciones=[_ver_seguridad("#sucesos"), {"tipo": "visto"}]))
+            desde=ultimo["momento"], huella=str(ultimo["id"]), acciones=[_ver_seguridad(_DONDE.get(clase, "#sucesos")), {"tipo": "visto"}]))
     return avisos
 
 

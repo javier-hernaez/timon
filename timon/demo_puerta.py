@@ -51,6 +51,11 @@ class PuertaDemo:
         self.congeladas: set[str] = set()
         self.emergencia: dict[str, Any] | None = None
         self.simulacro = ahora - 4 * DIA - 5 * HORA  # cuándo se lanzó el último
+        self.revision = {"momento": ahora - 4 * DIA - 3 * HORA, "dura": 214, "sin_mirar": [], "imagenes": [
+            {"imagen": "postgres:17-alpine", "contenedores": ["fotos-db-1", "tienda-db-1"], "criticos": 0, "altos": 3, "desde": ahora - 11 * DIA,
+             "peores": [{"id": "CVE-2099-0142", "paquete": "openssl", "tiene": "3.5.1", "arreglo": "3.5.4", "critico": False, "desde": ahora - 11 * DIA}]},
+            *({"imagen": f"ghcr.io/ejemplo/{web}:latest", "contenedores": [f"{web}-app-1"], "criticos": 0, "altos": 0, "desde": 0, "peores": []}
+              for web in WEBS if web not in SIN_PUERTA)]}
         self.equipos = [{"id": "Zk3uV9aQ", "nombre": "Chrome en Android", "desde": ahora - 20 * DIA, "visto": ahora - 2 * HORA},
                         {"id": "p0Wm_7dL", "nombre": "Safari en un iPhone", "desde": ahora - 9 * DIA, "visto": ahora - 31 * HORA}]
         self.sucesos: list[dict[str, Any]] = []
@@ -91,7 +96,7 @@ class PuertaDemo:
                       "tras_la_puerta": web not in SIN_PUERTA, "expulsa": web not in SIN_SESIONES, "cortada": web in self.cortadas, "congelada": web in self.congeladas,
                       "ataque": self.ataques.get(web), "dia": dia[web]} for web, nombre in WEBS.items()],
             "horas": horas, "vetos_total": len(self.vetos), "vetos": list(self.vetos), "sucesos": list(self.sucesos), "equipos": list(self.equipos),
-            "simulacro": {"momento": ahora - 5 * HORA, "falla": ""}, "maniobras": self._maniobras(),
+            "simulacro": {"momento": ahora - 5 * HORA, "falla": ""}, "maniobras": self._maniobras(), "revision": self.revision,
         }
 
     def _maniobras(self) -> dict[str, Any]:
