@@ -1,5 +1,19 @@
 # Cambios
 
+## 2.1.0 (27-12-2026)
+
+- Llaves de acceso: se entra con la cara, la huella o el PIN del móvil o del ordenador. En cuanto hay una, la contraseña
+  sola deja de valer desde internet. Se añaden en Ajustes, con diez códigos de recuperación por si se pierde.
+- Añadir o quitar llaves y crear códigos pide confirmar quién eres.
+- Una sesión que aparece en otro país no vale hasta que se vuelve a entrar, y al cerrar una sesión sus páginas abiertas
+  dejan de recibir datos en el acto.
+- Las cookies llevan el prefijo `__Host-`, así que ninguna otra web del mismo dominio puede ponerlas ni cambiarlas. Tras
+  actualizar hay que volver a entrar una vez.
+- Las contraseñas se comprueban de dos en dos, y cada intento se cuenta antes de comprobarla: lanzar muchos a la vez ya no
+  sirve para probar más de los que tocan ni para llenar la memoria.
+- La bitácora apunta el navegador y el país de cada entrada.
+- Al parar el servicio ya no salen errores de base de datos cerrada en el registro.
+
 ## 2.0.0 (27-12-2026)
 
 - La web es nueva entera, en claro y en oscuro, para el ordenador y para el móvil. El inicio pasa a ser el índice de tus
