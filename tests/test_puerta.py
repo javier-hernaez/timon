@@ -190,6 +190,23 @@ class Avisos(unittest.TestCase):
             [aviso] = self.avisos().values()
             self.assertEqual((aviso["titulo"], aviso["acciones"][0]["vista"]), (titulo, f"seguridad#{sitio}"))
 
+    def test_lo_que_se_repite_deja_de_avisar_cuando_sale_bien(self) -> None:
+        def salta(clase: str, **ultimo: object) -> bool:
+            suceso = {"id": 1, "momento": self.ahora - 7200, "gravedad": "aviso", "clase": clase, "web": "", "direccion": "", "texto": "Ha fallado", "quien": ""}
+            return bool(self.avisos({**self.puerta.estado(), "sucesos": [suceso], clase: {"momento": self.ahora - 60, **ultimo}}))
+
+        ejercicio, imagen = {"nombre": "Tira la puerta", "texto": ""}, {"imagen": "web", "contenedores": ["web"], "altos": 3}
+        for clase, bien, mal in (
+                ("simulacro", {"falla": ""}, [{"falla": "no la ha parado"}]),
+                ("maniobras", {"en_marcha": False, "ejercicios": [{**ejercicio, "bien": True}]},
+                 [{"en_marcha": True, "ejercicios": []}, {"en_marcha": False, "ejercicios": [{**ejercicio, "bien": False}]}]),
+                ("revision", {"sin_mirar": [], "imagenes": [{**imagen, "criticos": 0}]},
+                 [{"sin_mirar": ["no se ha podido mirar web"], "imagenes": []}, {"sin_mirar": [], "imagenes": [{**imagen, "criticos": 1}]}])):
+            self.assertFalse(salta(clase, **bien), clase)
+            self.assertTrue(salta(clase, **{**bien, "momento": self.ahora - 7200}), f"{clase}: es el mismo que falló")
+            for ultimo in mal:
+                self.assertTrue(salta(clase, **ultimo), (clase, ultimo))
+
     def test_si_no_se_puede_leer_se_dice(self) -> None:
         ctx = atencion.Contexto(config.desde_dict({}), APPS, {"puerta": {"datos": None, "error": "no existe la carpeta /x", "ts": self.ahora}})
         [aviso] = atencion.calcular(ctx)

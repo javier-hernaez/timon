@@ -1,5 +1,9 @@
 # Cambios
 
+## 2.4.4 (27-12-2026)
+
+- Si un simulacro o la revisión de la semana fallan y la siguiente vez salen bien, su aviso se quita solo.
+
 ## 2.4.3 (27-12-2026)
 
 - El simulacro de ataque tira la puerta a propósito para ver que vuelve sola. Ese reinicio ya no sale como una caída.

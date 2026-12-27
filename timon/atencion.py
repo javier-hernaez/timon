@@ -159,12 +159,21 @@ def _modo_ataque(nombre: str, ident: str, ataque: dict[str, Any], app: str | Non
                       "Hasta que pase solo entran los equipos conocidos y quien ya tenía la sesión abierta"]))
 
 
+def _ya_ha_salido_bien(suceso: dict[str, Any], datos: dict[str, Any]) -> bool:
+    """Los simulacros y la revisión se repiten: que uno fallara deja de ser noticia cuando el siguiente sale bien."""
+    ultimo = datos.get(suceso["clase"]) if suceso["clase"] in ("simulacro", "maniobras", "revision") else None
+    if not ultimo or ultimo["momento"] <= suceso["momento"]:
+        return False
+    return not (ultimo.get("falla") or ultimo.get("en_marcha") or ultimo.get("sin_mirar")
+                or any(not e["bien"] for e in ultimo.get("ejercicios", ())) or any(i["criticos"] for i in ultimo.get("imagenes", ())))
+
+
 def _sucesos(ctx: Contexto, datos: dict[str, Any]) -> list[dict[str, Any]]:
     """Lo que ha visto por su cuenta, junto por clase y web. Lo grave se queda una semana o hasta que se marque como visto."""
     grupos: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for s in datos["sucesos"]:
         dura = {"grave": 7 * 86400, "aviso": 86400}.get(s["gravedad"], 0)
-        if not s["quien"] and s["clase"] not in _CON_ESTADO and ctx.ahora - s["momento"] < dura:
+        if not s["quien"] and s["clase"] not in _CON_ESTADO and ctx.ahora - s["momento"] < dura and not _ya_ha_salido_bien(s, datos):
             grupos.setdefault((s["clase"], s["web"]), []).append(s)
     avisos = []
     for (clase, ident), lista in grupos.items():
