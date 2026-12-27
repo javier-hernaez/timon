@@ -1,5 +1,15 @@
 # Cambios
 
+## 2.3.0 (27-12-2026)
+
+- Los simulacros se ven en Seguridad, y desde ahí se repiten: el de un ataque, que hace Rompeolas, y el de restaurar la
+  copia de seguridad. De cada uno se dice qué se probó, cómo acabó y cuánto tardó; si algo falla, está a la vista. Mientras
+  se hace uno, por dónde va.
+- Cuando una copia falla se dice por qué, y si al menos hay una en este equipo. Una copia hecha con avisos ya no sale como
+  una que ha fallado.
+- Un simulacro que falla dice en qué, y los dos quedan en la bitácora.
+- Una petición que llega con cuentagotas se corta a los diez segundos, para que nadie ocupe conexiones a base de esperar.
+
 ## 2.2.0 (27-12-2026)
 
 - Sección nueva, Seguridad, para las webs que pasan por la puerta de Rompeolas: cuántas peticiones ha parado, a quién ha
