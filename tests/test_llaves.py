@@ -16,7 +16,7 @@ from tests.apoyo import Dispositivo, octetos
 from timon import llaves
 from timon.almacen import Almacen
 from timon.llaves import ErrorLlave, Llaves
-from timon.web.servidor import COOKIE_PUERTA
+from timon.web.api.sesion import COOKIE_PUERTA
 
 RP, ORIGEN = "timon.ejemplo.com", "https://timon.ejemplo.com"
 
@@ -192,7 +192,7 @@ class Entrada(test_web.Web):
 
     def setUp(self) -> None:
         api = self.http.RequestHandlerClass.api
-        api.hosts.add(RP)
+        self.http.nombres.add(RP)
         self.api = api
         for tabla in ("intentos", "llaves", "codigos", "sesiones"):
             self.timon.almacen.ejecutar(f"DELETE FROM {tabla}")

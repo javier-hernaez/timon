@@ -20,7 +20,8 @@ from timon.demo_puerta import PuertaDemo
 from timon.equipo import Equipo, ErrorEquipo
 from timon.fuentes.puerta import Puerta
 from timon.textos import navegador
-from timon.web.servidor import BAJAN_LA_GUARDIA, COOKIE_PUERTA, ORDENES
+from timon.web.api.puerta import BAJAN_LA_GUARDIA, ORDENES
+from timon.web.api.sesion import COOKIE_PUERTA
 
 ROMPEOLAS = '''
 import json, sys
@@ -243,7 +244,7 @@ class Api(test_web.Web):
 
     def setUp(self) -> None:
         self.api = self.http.RequestHandlerClass.api
-        self.api.hosts |= {"timon.ejemplo.com", "timon.otra.org"}
+        self.http.nombres |= {"timon.ejemplo.com", "timon.otra.org"}
         for tabla in ("intentos", "sesiones"):
             self.timon.almacen.ejecutar(f"DELETE FROM {tabla}")
         demo._PUERTA.__init__()

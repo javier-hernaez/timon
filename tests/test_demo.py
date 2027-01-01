@@ -13,7 +13,7 @@ from unittest import mock
 
 from timon.demo import EquipoDemo, claude_de_mentira
 from timon.equipo import Equipo
-from timon.web.servidor import ORDENES
+from timon.web.api.puerta import ORDENES
 
 TIMON = Path(__file__).parent.parent / "timon"
 
@@ -48,8 +48,8 @@ class Demo(unittest.TestCase):
 
     def test_la_web_solo_llega_al_equipo_por_su_puerta(self) -> None:
         """Una llamada directa desde el servidor funcionaría también en la demo, y ahí tocaría el equipo de verdad."""
-        servidor = (TIMON / "web" / "servidor.py").read_text()
-        self.assertEqual(re.findall(r"from \.\.fuentes[.\w]* import (.+)", servidor), ["nombre_valido", "unidad_valida"])
+        servidor = "\n".join(f.read_text() for f in sorted((TIMON / "web").rglob("*.py")))
+        self.assertEqual(re.findall(r"from \.+fuentes[.\w]* import (.+)", servidor), ["nombre_valido", "unidad_valida"])
         self.assertEqual(re.findall(r"\bsubprocess\b|(?<!almacen)\.ejecutar\(|timon\.docker\b", servidor), [])
 
     def test_claude_de_mentira(self) -> None:
