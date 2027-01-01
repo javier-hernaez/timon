@@ -18,6 +18,7 @@ from .util import sin_tildes
 
 # Colores para el monograma de cada app: tonos de carta náutica, legibles con texto blanco.
 PALETA = ["#2f5d8a", "#1f7a6d", "#7a4fa0", "#a4512c", "#3d6b2f", "#8a3b5c", "#5a5f99", "#87631a", "#2b6f8f", "#6b4e3d"]
+Apps = dict[str, dict[str, Any]]
 _LOCALES = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
@@ -64,9 +65,17 @@ def construir(
     repos: list[dict[str, Any]],
     unidades: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    apps: dict[str, dict[str, Any]] = {}
+    apps: Apps = {}
+    _de_centinela(apps, centinela_apps)
+    _de_docker(apps, contenedores)
+    _de_repos(apps, repos, contenedores)
+    _de_systemd(apps, unidades, repos)
+    _de_config(apps, config, contenedores)  # lo que dice timon.toml manda
+    return _presentables(apps)
 
-    # 1. Centinela: nombre, grupo y direcciones de sus comprobaciones.
+
+def _de_centinela(apps: Apps, centinela_apps: dict[str, dict[str, Any]]) -> None:
+    """Nombre, grupo y direcciones de sus comprobaciones."""
     for ident, datos in centinela_apps.items():
         app = apps[ident] = _nueva(ident, datos["nombre"], datos.get("grupo") or "Aplicaciones")
         app["descripcion"] = datos.get("descripcion")
@@ -90,7 +99,9 @@ def construir(
             elif tipo == "systemd" and comprobacion.get("unidad"):
                 app["unidades"].append(comprobacion["unidad"])
 
-    # 2. Docker: cada proyecto de Compose es de una app (la que lo reclama o una nueva).
+
+def _de_docker(apps: Apps, contenedores: list[dict[str, Any]]) -> None:
+    """Cada proyecto de Compose es de una app: la que lo reclama o una nueva."""
     proyectos: dict[str, list[dict[str, Any]]] = {}
     for contenedor in contenedores:
         if contenedor.get("proyecto") and not contenedor.get("una_vez"):
@@ -120,7 +131,9 @@ def construir(
                         app["local"] = f"http://127.0.0.1:{publicado['publico']}"
                         break
 
-    # 3. Repos: por la carpeta desde la que se lanzó Compose o por el nombre.
+
+def _de_repos(apps: Apps, repos: list[dict[str, Any]], contenedores: list[dict[str, Any]]) -> None:
+    """Por la carpeta desde la que se lanzó Compose o por el nombre."""
     por_ruta = {Path(r["ruta"]).resolve(): r for r in repos}
     usados: set[str] = set()
     for app in apps.values():
@@ -149,7 +162,9 @@ def construir(
         candidata["repo"] = repo["nombre"]
         usados.add(repo["nombre"])
 
-    # 4. Servicios de systemd del usuario que se ejecutan dentro de un repo.
+
+def _de_systemd(apps: Apps, unidades: list[dict[str, Any]], repos: list[dict[str, Any]]) -> None:
+    """Servicios del usuario que se ejecutan dentro de un repo."""
     rutas_repo = {Path(r["ruta"]).resolve(): r["nombre"] for r in repos}
     for unidad in unidades:
         if not unidad.get("usuario") or not unidad.get("carpeta"):
@@ -163,7 +178,8 @@ def construir(
                     if app["grupo"] == "Proyectos":
                         app["grupo"] = "Aplicaciones"
 
-    # 5. Lo que dice timon.toml manda.
+
+def _de_config(apps: Apps, config: Config, contenedores: list[dict[str, Any]]) -> None:
     for ajuste in config.apps:
         app = apps.get(ajuste.id)
         if not app:
@@ -187,6 +203,9 @@ def construir(
         app["pase"] = ajuste.pase
         app["oculta"] = ajuste.oculta
 
+
+def _presentables(apps: Apps) -> list[dict[str, Any]]:
+    """Sin las ocultas, con color y monograma, y en el orden en el que se enseñan."""
     resultado = []
     for app in apps.values():
         if app.get("oculta"):

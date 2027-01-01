@@ -255,7 +255,7 @@ class Timon:
         return sorted(unidades)
 
     def _slugs(self) -> list[str]:
-        datos = self.estado.instantanea().get("git", {}).get("datos") or {}
+        datos = self._datos("git")
         return [r["github"] for r in datos.get("repos", []) if r.get("github")]
 
     def _urls_publicas(self) -> dict[str, str]:
@@ -328,7 +328,7 @@ class Timon:
             return next((a["id"] for a in apps if a.get("repo") == nombre_), None)
 
         def slug(slug_: str) -> str | None:
-            datos = (self.estado.instantanea().get("git") or {}).get("datos") or {}
+            datos = self._datos("git")
             local = next((r["nombre"] for r in datos.get("repos", []) if r.get("github") == slug_), None)
             return repo(local) if local else None
 
@@ -541,14 +541,18 @@ class Timon:
     def con_puerta(self) -> bool:
         return "puerta" in self.planificador.fuentes
 
+    def _datos(self, fuente: str) -> dict[str, Any]:
+        """Lo último que ha leído una fuente; vacío si no está o aún no ha leído nada."""
+        return (self.estado.instantanea().get(fuente) or {}).get("datos") or {}
+
     def puerta(self) -> dict[str, Any]:
         """Lo último que se sabe de la puerta de las webs; vacío si no hay o aún no se ha leído."""
-        return (self.estado.instantanea().get("puerta") or {}).get("datos") or {}
+        return self._datos("puerta")
 
     def simulacros(self) -> dict[str, Any]:
         """Los dos, contados igual: el de un ataque, que lo hace la puerta, y el de restaurar la copia. None si aún no se ha hecho ninguno."""
         ataque = self.puerta().get("maniobras")
-        copias = (self.estado.instantanea().get("copias") or {}).get("datos") or {}
+        copias = self._datos("copias")
         prueba, en_marcha = copias.get("prueba") or {}, copias.get("en_marcha")
         return {
             "ataque": ataque and {
@@ -570,11 +574,11 @@ class Timon:
             self.recomponer()
 
     def metricas_vivas(self) -> dict[str, Any]:
-        sistema = (self.estado.instantanea().get("sistema") or {}).get("datos") or {}
+        sistema = self._datos("sistema")
         red = sistema.get("red") or {}
         return {
             "ts": time.time(),
-            "revisado": ((self.estado.instantanea().get("centinela") or {}).get("datos") or {}).get("ultima_ronda"),
+            "revisado": self._datos("centinela").get("ultima_ronda"),
             "cpu": sistema.get("cpu"),
             "carga": sistema.get("carga"),
             "nucleos": sistema.get("nucleos"),
@@ -593,7 +597,7 @@ class Timon:
         return (*leido, self.iconos.indice[app]["version"]) if leido else None
 
     def _consumo(self) -> dict[str, Any]:
-        datos = (self.estado.instantanea().get("consumo") or {}).get("datos") or {}
+        datos = self._datos("consumo")
         return datos.get("contenedores", {})
 
     def contexto_claude(self, datos: dict[str, Any]) -> dict[str, Any]:
@@ -636,16 +640,16 @@ class Timon:
                 "aviso": aviso["id"] if aviso else None}
 
     def repo(self, nombre: str) -> dict[str, Any] | None:
-        datos = (self.estado.instantanea().get("git") or {}).get("datos") or {}
+        datos = self._datos("git")
         return next((r for r in datos.get("repos", []) if r["nombre"] == nombre), None)
 
     def contenedor(self, nombre: str) -> dict[str, Any] | None:
-        datos = (self.estado.instantanea().get("docker") or {}).get("datos") or {}
+        datos = self._datos("docker")
         return next((c for c in datos.get("contenedores", []) if c["nombre"] == nombre), None)
 
     def fetch(self, nombre: str | None = None) -> dict[str, str | None]:
         """Trae de GitHub un repo, o todos los que tengan remoto. Devuelve el error de cada uno."""
-        datos = (self.estado.instantanea().get("git") or {}).get("datos") or {}
+        datos = self._datos("git")
         repos = [r for r in datos.get("repos", []) if (r["nombre"] == nombre if nombre else r.get("remoto"))]
 
         def uno(repo: dict[str, Any]) -> str | None:
