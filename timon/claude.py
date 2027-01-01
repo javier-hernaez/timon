@@ -169,7 +169,6 @@ class Claude:
         self.contexto = contexto or (lambda datos: {})
         self.carpeta_salidas = rutas.carpeta_datos() / "claude"
         self._cola: queue.Queue[int] = queue.Queue()
-        self._procesos: dict[int, int] = {}
         self._cerrojo = threading.Lock()
         self._parar = threading.Event()
         self._hilo: threading.Thread | None = None
