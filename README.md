@@ -167,7 +167,8 @@ python3 -m timon clave-claude --generar   # opcional: para encargar trabajos a C
 ```
 
 Si ya usas Centinela, no hace falta otra contraseña: con `clave_de_centinela =
-true` en la configuración se entra con la suya.
+true` en la configuración se entra con la suya. Si quieres que valga además una
+de Timón, añade `clave_propia = true` y créala con `python3 -m timon clave`.
 
 Si vas a entrar desde internet, añade una **llave de acceso** en Ajustes en
 cuanto entres: se entra con la cara, la huella o el PIN del móvil o del
@@ -224,6 +225,7 @@ local = "http://192.168.1.1"
 | `imagenes` | `true` | preguntar si hay imágenes nuevas |
 | `centinela` / `centinela_apps` | rutas de Centinela | de dónde leer sus comprobaciones |
 | `clave_de_centinela` | `false` | entrar con la contraseña de Centinela en vez de con una propia |
+| `clave_propia` | `false` | con la anterior, vale también la contraseña de Timón |
 | `copias` | `"~/.local/share/copias"` | carpeta con el [resultado de las copias](#las-copias-de-seguridad) |
 | `rompeolas` | | carpeta de Rompeolas, la puerta de las webs; sin ella no sale la sección Seguridad |
 | `unidades_sistema` | `[]` | servicios del sistema que vigilar además de los de Centinela |

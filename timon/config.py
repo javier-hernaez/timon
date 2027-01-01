@@ -36,6 +36,7 @@ github = true                 # PR y CI con la orden gh (necesita gh auth login)
 # centinela_apps = "~/.config/centinela/apps"
 # centinela_url = "https://centinela.ejemplo.com"
 # clave_de_centinela = true    # se entra con la contraseña de Centinela en vez de con una propia
+# clave_propia = true          # con la anterior: vale también la de Timón (python3 -m timon clave)
 # copias = "~/.local/share/copias"    # carpeta con estado.json de la última copia
 # unidades = ["copias.timer"]          # servicios de tu usuario que no se descubren solos
 # unidades_sistema = ["docker.service"]
@@ -137,6 +138,7 @@ class Config:
     centinela_apps: Path | None = None
     centinela_url: str | None = None
     clave_centinela: Path | None = None
+    clave_propia: bool = False
     copias: Path | None = None
     docker: str = "/var/run/docker.sock"
     rompeolas: Path | None = None
@@ -251,6 +253,7 @@ def desde_dict(datos: dict[str, Any], origen: Path | None = None) -> Config:
     config.centinela_url = _url(general.get("centinela_url"), "centinela_url")
     if general.get("clave_de_centinela") and config.centinela_db:
         config.clave_centinela = config.centinela_db.parent / "clave"
+        config.clave_propia = bool(general.get("clave_propia"))
     config.copias = rutas.expandir(general.get("copias", "~/.local/share/copias"))
     config.docker = _texto(general.get("docker"), "docker") or "/var/run/docker.sock"
     config.rompeolas = rutas.expandir(_texto(general.get("rompeolas"), "rompeolas"))

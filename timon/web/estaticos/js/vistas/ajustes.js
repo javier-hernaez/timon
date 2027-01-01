@@ -56,7 +56,9 @@ function Contrasena() {
       setNueva("");
     }, { exito: "Contraseña cambiada. Las demás sesiones se han cerrado." });
   };
-  return html`<section><h2>Contraseña</h2><form class="formulario" onSubmit=${guardar}>
+  return html`<section><h2>Contraseña</h2>
+    ${sesion.valen_dos_claves && html`<p>Valen dos: la de Timón y la de Centinela. Aquí se cambia la de Timón; la de Centinela sigue igual.</p>`}
+    <form class="formulario" onSubmit=${guardar}>
     <input type="text" name="usuario" autocomplete="username" value="timon" hidden readonly tabindex="-1" />
     <div class="formulario__par">
       <label class="etiquetado"><span>La de ahora</span><input class="campo" type="password" autocomplete="current-password" required value=${actual} onInput=${(e) => setActual(e.target.value)} /></label>

@@ -94,14 +94,19 @@ def _pedir_clave(minimo: dict[str, int], distinta_de: Path, nombre_otra: str) ->
         return clave
 
 
-def _clave(cfg: config.Config) -> int:
+def _clave(cfg: config.Config, generar: bool) -> int:
     rutas.preparar()
-    if Cerradura(rutas.fichero_clave(), cfg.clave_centinela).es_de_centinela:
+    if Cerradura(rutas.fichero_clave(), cfg.clave_centinela, cfg.clave_propia).es_de_centinela:
         print("En Timón se entra con la contraseña de Centinela (clave_de_centinela en timon.toml).\n"
-              "Para cambiarla, en la carpeta de Centinela: python3 -m centinela clave")
+              "Para cambiarla, en la carpeta de Centinela: python3 -m centinela clave\n"
+              "Para tener además una de Timón, pon clave_propia = true en timon.toml y repite esta orden.")
         return 0
-    print(f"Contraseña para entrar en Timón: al menos {MINIMO_PANEL['largo']} caracteres y difícil de adivinar.")
-    clave = _pedir_clave(MINIMO_PANEL, rutas.fichero_clave_claude(), "clave de Claude")
+    if generar:
+        clave = generar_clave()
+        print(f"Contraseña para entrar en Timón (cópiala en tu gestor de contraseñas; no se vuelve a mostrar):\n\n    {clave}\n")
+    else:
+        print(f"Contraseña para entrar en Timón: al menos {MINIMO_PANEL['largo']} caracteres y difícil de adivinar.")
+        clave = _pedir_clave(MINIMO_PANEL, rutas.fichero_clave_claude(), "clave de Claude")
     guardar_clave(rutas.fichero_clave(), clave)
     print(f"Guardada en {rutas.fichero_clave()}")
     if rutas.base_de_datos().exists():
@@ -229,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--en", metavar="FICHERO", help="pase: dónde dejar el secreto para que la app lo lea")
     parser.add_argument("--variable", help="pase: escribirlo en el fichero como VARIABLE=secreto (para un .env)")
     parser.add_argument("--nuevo", action="store_true", help="pase: cambia el secreto por otro")
-    parser.add_argument("--generar", action="store_true", help="clave-claude: crea una clave aleatoria")
+    parser.add_argument("--generar", action="store_true", help="clave y clave-claude: crea una aleatoria")
     parser.add_argument("--quitar", action="store_true", help="clave-claude: quita la clave (desactiva los encargos); "
                                                               "llaves: quita todas las llaves de acceso")
     parser.add_argument("--codigos", action="store_true", help="llaves: crea códigos de recuperación nuevos")
@@ -272,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error en la configuración: {error}", file=sys.stderr)
         return 2
     if args.orden == "clave":
-        return _clave(cfg)
+        return _clave(cfg, args.generar)
     if args.orden == "pase":
         return _pase(cfg, args.app, args.en, args.variable, args.nuevo)
     if args.escuchar:
@@ -283,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     almacen = Almacen(rutas.base_de_datos())
     if args.orden == "resumen":
         return _resumen(cfg, almacen)
-    if not Cerradura(rutas.fichero_clave(), cfg.clave_centinela).puesta:
+    if not Cerradura(rutas.fichero_clave(), cfg.clave_centinela, cfg.clave_propia).puesta:
         print("Aún no hay contraseña: créala con «python3 -m timon clave» o desde la web abierta en este equipo.")
     time.tzset()
     return _servir(cfg, almacen)

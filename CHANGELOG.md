@@ -1,5 +1,11 @@
 # Cambios
 
+## 2.5.0 (29-12-2026)
+
+- Con `clave_propia = true`, además de la contraseña de Centinela vale una de Timón. Cambiar cualquiera de las dos cierra
+  las sesiones.
+- `python3 -m timon clave --generar` crea una contraseña aleatoria.
+
 ## 2.4.4 (27-12-2026)
 
 - Si un simulacro o la revisión de la semana fallan y la siguiente vez salen bien, su aviso se quita solo.

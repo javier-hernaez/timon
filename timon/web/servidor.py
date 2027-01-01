@@ -254,7 +254,7 @@ class Api:
 
     def __init__(self, timon: Timon) -> None:
         self.timon = timon
-        self.cerradura = Cerradura(rutas.fichero_clave(), timon.config.clave_centinela)
+        self.cerradura = Cerradura(rutas.fichero_clave(), timon.config.clave_centinela, timon.config.clave_propia)
         self.sesiones = Sesiones(timon.almacen, self.cerradura)
         self.limitador = Limitador(timon.almacen)
         self.equipos = Equipos(rutas.fichero_secreto())
@@ -347,6 +347,7 @@ class Api:
             "otro_pais": situacion == "otro_pais",
             "tiene_clave": self.cerradura.puesta,
             "clave_de_centinela": self.cerradura.es_de_centinela,
+            "valen_dos_claves": self.cerradura.valen_dos,
             "pide_llave": self._pide_llave(peticion),
             "local": peticion.es_local,
             "navegador": navegador(peticion.cabeceras.get("User-Agent", "")),
@@ -419,14 +420,17 @@ class Api:
         clave, codigo = str(datos.get("clave") or ""), datos.get("codigo")
         con_codigo = self._pide_llave(peticion)
         ip, equipo = self._intentar(peticion)
-        if not self.cerradura.abre(clave) or (con_codigo and not self.llaves.gastar_codigo(codigo)):
+        de_quien = self.cerradura.abre(clave)
+        if not de_quien or (con_codigo and not self.llaves.gastar_codigo(codigo)):
             # No se dice cuál de las dos falla: sería confirmar la contraseña a quien la está adivinando.
             self._anotar(peticion, "aviso", f"Intento de entrar con {'una contraseña o un código malos' if con_codigo else 'una contraseña mala'} desde {ip}")
             time.sleep(0.4)
             raise ErrorHTTP(401, "La contraseña o el código no son buenos." if con_codigo else "Esa no es la contraseña.")
         self.limitador.exito(ip, equipo)
         # A la de Centinela no le pone requisitos Timón, y desde aquí abre todas las apps: si es débil, se avisa.
-        self.timon.anotar_clave_debil(self.cerradura.es_de_centinela and bool(problemas_clave(clave, MINIMO_PANEL)))
+        # Entrar con la propia no dice nada de la otra: el aviso se queda como estaba.
+        if de_quien == "centinela" or not self.cerradura.valen_dos:
+            self.timon.anotar_clave_debil(de_quien == "centinela" and bool(problemas_clave(clave, MINIMO_PANEL)))
         return "codigo" if con_codigo else "clave"
 
     def _probar_llave(self, peticion: Peticion, para: str) -> str:

@@ -4,7 +4,7 @@ import { useEffect, useState } from "./preact.js";
 const oyentes = new Set();
 
 export const estado = {
-  sesion: null,        // { autenticado, otro_pais, tiene_clave, clave_de_centinela, pide_llave, local, version }
+  sesion: null,        // { autenticado, otro_pais, tiene_clave, clave_de_centinela, valen_dos_claves, pide_llave, local, version }
   datos: null,         // /api/estado
   metricas: null,      // medidas en vivo del servidor
   historial: null,     // las de las últimas 24 horas

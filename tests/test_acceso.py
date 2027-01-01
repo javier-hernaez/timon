@@ -92,6 +92,29 @@ class Acceso(test_web.Web):
         self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie)[0], 401)
         self.assertEqual(self.pedir("POST", "/api/entrar", {"clave": "la-de-centinela"})[0], 401)
 
+    def test_con_clave_propia_valen_las_dos(self) -> None:
+        fichero = self.con_centinela()
+        parche = mock.patch.object(self.http.RequestHandlerClass.api.cerradura, "ambas", True)
+        parche.start()
+        self.addCleanup(parche.stop)
+        sesion = json.loads(self.pedir("GET", "/api/sesion")[2])
+        self.assertTrue(sesion["valen_dos_claves"] and not sesion["clave_de_centinela"])
+        cookies = []
+        for clave in ("la-de-centinela", "clave-de-prueba"):
+            estado, cabeceras, _ = self.pedir("POST", "/api/entrar", {"clave": clave})
+            self.assertEqual(estado, 200)
+            cookies.append(cabeceras["set-cookie"].split(";")[0])
+        self.assertEqual(self.pedir("POST", "/api/entrar", {"clave": "ninguna-de-las-dos"})[0], 401)
+        # Entrar con la propia no borra el aviso de que la de Centinela es débil.
+        avisos = [a["id"] for a in json.loads(self.pedir("GET", "/api/estado", cookie=cookies[1])[2])["atencion"]]
+        self.assertIn("timon:clave", avisos)
+        # Cambiar cualquiera cierra lo abierto, y la otra sigue valiendo.
+        fichero.write_text(clave_de_centinela("otra-distinta"))
+        for cookie in cookies:
+            self.assertEqual(self.pedir("GET", "/api/estado", cookie=cookie)[0], 401)
+        self.assertEqual(self.pedir("POST", "/api/entrar", {"clave": "la-de-centinela"})[0], 401)
+        self.assertEqual(self.pedir("POST", "/api/entrar", {"clave": "clave-de-prueba"})[0], 200)
+
     def test_si_falta_el_fichero_de_centinela_vale_la_propia(self) -> None:
         self.con_centinela().unlink()
         self.assertFalse(json.loads(self.pedir("GET", "/api/sesion")[2])["clave_de_centinela"])
@@ -211,6 +234,8 @@ class Acceso(test_web.Web):
         cfg = config.desde_dict({"general": {"clave_de_centinela": True, "centinela": "/x/centinela.db"}, "app": [{"id": "a", "pase": "/api/timon"}]})
         self.assertEqual((str(cfg.clave_centinela), cfg.apps[0].pase), ("/x/clave", "/api/timon"))
         self.assertIsNone(config.desde_dict({}).clave_centinela)
+        self.assertFalse(cfg.clave_propia)
+        self.assertTrue(config.desde_dict({"general": {"clave_de_centinela": True, "clave_propia": True}}).clave_propia)
 
     # ----------------------------------------------------------- índice
     def test_preferencias_del_indice(self) -> None:

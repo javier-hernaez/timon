@@ -3,7 +3,8 @@
 - Las claves se guardan con scrypt en ficheros legibles solo por el usuario; si
   el fichero es de otro usuario no se usa, y si tiene permisos abiertos se cierran.
 - La clave del panel puede ser la de Centinela (clave_de_centinela en la
-  configuración): se comprueba contra su fichero, sin copiarla.
+  configuración): se comprueba contra su fichero, sin copiarla. Con clave_propia
+  vale además la de Timón.
 - Las sesiones son un token aleatorio en una cookie HttpOnly; en la base de datos
   solo queda su SHA-256, así que copiar la base no da acceso. Caducan tras 7 días
   sin usarse, a los 30 en cualquier caso, y al cambiar la clave con la que se abrieron.
@@ -203,37 +204,43 @@ def generar_clave(grupos: int = 6) -> str:
 
 
 class Cerradura:
-    """La clave con la que se entra en el panel: la de Centinela, si así se ha configurado, o la propia."""
+    """Las claves con las que se entra en el panel: la de Centinela, la propia o, si así se ha configurado, cualquiera de las dos."""
 
-    def __init__(self, propia: Path, de_centinela: Path | None = None) -> None:
+    def __init__(self, propia: Path, de_centinela: Path | None = None, ambas: bool = False) -> None:
         self.propia = propia
         self.de_centinela = de_centinela
+        self.ambas = ambas
 
-    def _vigente(self) -> tuple[str, bool] | None:
+    def _vigentes(self) -> list[tuple[str, str]]:
+        """De quién es cada clave que vale ahora y cómo está guardada."""
         # Si a Centinela le falta la clave, sigue valiendo la propia: mejor eso que no poder entrar.
-        for fichero, ajena in ((self.de_centinela, True), (self.propia, False)):
-            guardada = leer_clave(fichero) if fichero else None
-            if guardada:
-                return guardada, ajena
-        return None
+        ficheros = (("centinela", self.de_centinela), ("propia", self.propia))
+        puestas = [(de, guardada) for de, fichero in ficheros if fichero and (guardada := leer_clave(fichero))]
+        return puestas if self.ambas else puestas[:1]
 
     @property
     def puesta(self) -> bool:
-        return self._vigente() is not None
+        return bool(self._vigentes())
 
     @property
     def es_de_centinela(self) -> bool:
-        vigente = self._vigente()
-        return bool(vigente and vigente[1])
+        """Si solo se entra con la de Centinela."""
+        return [de for de, _ in self._vigentes()] == ["centinela"] and not self.ambas
 
-    def abre(self, clave: str) -> bool:
-        vigente = self._vigente()
-        return bool(vigente and clave and len(clave) <= 1024 and comprobar_clave(clave, vigente[0]))
+    @property
+    def valen_dos(self) -> bool:
+        return len(self._vigentes()) == 2
+
+    def abre(self, clave: str) -> str:
+        """De quién es la clave («centinela» o «propia») o nada, si no es buena."""
+        if not clave or len(clave) > 1024:
+            return ""
+        return next((de for de, guardada in self._vigentes() if comprobar_clave(clave, guardada)), "")
 
     def huella(self) -> str:
-        """Cambia cuando cambia la clave: las sesiones abiertas con la anterior dejan de valer."""
-        vigente = self._vigente()
-        return huella(vigente[0])[:32] if vigente else ""
+        """Cambia cuando cambia alguna clave: las sesiones abiertas con las anteriores dejan de valer."""
+        vigentes = self._vigentes()
+        return huella("\n".join(guardada for _, guardada in vigentes))[:32] if vigentes else ""
 
 
 # ---------------------------------------------------------------- sesiones
