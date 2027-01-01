@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from timon import atencion, config
+from timon import atencion, bitacora, config
 from timon.almacen import Almacen
 from timon.fuentes import docker, imagenes
 
@@ -128,6 +130,44 @@ class EtiquetasPerdidas(unittest.TestCase):
                          [("tienda-app-1", "tienda", "app", True), ("radio", "radio", None, True)])
         # Los que no son de Compose se quedan sueltos.
         self.assertEqual(leer(_de_la_api("busy_rosalind", {})), [("busy_rosalind", None, None, False)])
+
+
+class ServiciosQueFaltan(unittest.TestCase):
+    def test_un_servicio_sin_contenedor(self) -> None:
+        carpeta = self.enterContext(tempfile.TemporaryDirectory())
+        Path(carpeta, "docker-compose.yml").touch()
+        de = {"project": "fotos", "project.working_dir": carpeta, "project.config_files": f"{carpeta}/docker-compose.yml"}
+        cliente = mock.Mock()
+        fuente = docker.FuenteCompose(cliente)
+
+        def leer(*contenedores: dict[str, Any]) -> list[str]:
+            cliente.contenedores.return_value = list(contenedores)
+            return fuente.recoger()["proyectos"]["fotos"]["faltan"]
+
+        app, worker = (_de_la_api(f"fotos-{s}-1", {**de, "service": s}) for s in ("app", "worker"))
+        with mock.patch.object(docker, "hashes_compose", return_value={"app": "1", "worker": "2"}):
+            self.assertEqual(leer(app, worker), [])
+            self.assertEqual(leer(app), [])             # puede estar actualizándose
+            self.assertEqual(leer(app), ["worker"])
+            self.assertEqual(leer(app, worker), [])
+            leer(app)
+            # Un contenedor del proyecto del que no se sabe el servicio puede ser el que falta.
+            self.assertEqual(leer(app, {**worker, "servicio": None}), [])
+
+    def test_en_la_bitacora(self) -> None:
+        def datos(desfasados: list[str], faltan: list[str]) -> dict[str, Any]:
+            return {"proyectos": {"fotos": {"desfasados": desfasados, "faltan": faltan}}}
+
+        def eventos(antes: dict[str, Any] | None, ahora: dict[str, Any]) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+            resumen, lista = bitacora.detectar("compose", antes, ahora, {"proyecto": lambda p: p})
+            return resumen, [(e["nivel"], e["texto"]) for e in lista]
+
+        antes, _ = eventos(None, datos([], []))
+        antes, lista = eventos(antes, datos([], ["worker"]))
+        self.assertEqual(lista, [("critico", "fotos: falta worker, que está en el docker-compose.yml")])
+        antes, lista = eventos(antes, datos(["fotos-app-1"], ["worker"]))
+        self.assertEqual(lista, [("aviso", "fotos: el docker-compose.yml ha cambiado y falta aplicarlo")])
+        self.assertEqual(eventos(antes, datos([], []))[1], [("ok", "fotos: ya no falta worker"), ("ok", "fotos: compose aplicado")])
 
 
 class Imagenes(unittest.TestCase):

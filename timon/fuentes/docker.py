@@ -387,6 +387,7 @@ class FuenteCompose(Fuente):
 
     def __init__(self, cliente: ClienteDocker) -> None:
         self.cliente = cliente
+        self._faltaban: dict[str, set[str]] = {}
 
     def recoger(self) -> dict[str, Any]:
         proyectos: dict[str, dict[str, Any]] = {}
@@ -401,8 +402,9 @@ class FuenteCompose(Fuente):
             proyecto["contenedores"].append(contenedor)
 
         resultado = {}
+        faltaban, self._faltaban = self._faltaban, {}
         for nombre, proyecto in proyectos.items():
-            entrada: dict[str, Any] = {"carpeta": proyecto["carpeta"], "desfasados": [], "error": None}
+            entrada: dict[str, Any] = {"carpeta": proyecto["carpeta"], "desfasados": [], "faltan": [], "error": None}
             if not all(Path(f).exists() for f in proyecto["ficheros"]):
                 entrada["error"] = "el docker-compose.yml ya no está donde se lanzó"
             else:
@@ -412,6 +414,12 @@ class FuenteCompose(Fuente):
                         actual = hashes.get(contenedor["servicio"] or "")
                         if actual and contenedor["hash_compose"] and actual != contenedor["hash_compose"]:
                             entrada["desfasados"].append(contenedor["nombre"])
+                    # Un contenedor borrado no está parado: no está. Se dice a la segunda, porque al actualizarse una
+                    # imagen el contenedor desaparece unos segundos.
+                    hay = {c["servicio"] for c in proyecto["contenedores"]}
+                    if None not in hay:  # de uno que ha perdido las etiquetas no siempre se sabe qué servicio es
+                        self._faltaban[nombre] = set(hashes) - hay
+                        entrada["faltan"] = sorted(self._faltaban[nombre] & faltaban.get(nombre, set()))
                 except OrdenFallida as error:
                     entrada["error"] = str(error)
             resultado[nombre] = entrada

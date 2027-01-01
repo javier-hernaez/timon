@@ -65,6 +65,8 @@ class Copias(unittest.TestCase):
 
     # ----------------------------------------------------------- lo que se avisa
     def test_si_no_llega_a_la_nube_se_dice_por_que(self) -> None:
+        self.assertEqual(list(self.avisos()), ["copias:prueba"])
+        self.escribir("ultima-prueba.json", resultado="ok")
         self.assertEqual(self.avisos(), {})
         self.escribir("estado.json", **{"resultado": "error", "Falló en": "repositorio", "Motivo": "Google ha retirado el permiso", "En este equipo": "copia hecha (4b77e00d)"})
         aviso = self.avisos()["copias:fallo"]

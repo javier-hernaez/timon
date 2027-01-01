@@ -556,6 +556,9 @@ def _bytes(valor: float) -> str:
 
 
 # ------------------------------------------------------------------- copias
+SIN_PROBAR = "Una copia que no se ha probado a restaurar no es de fiar."
+
+
 def _copias(ctx: Contexto) -> list[dict[str, Any]]:
     datos = ctx.datos("copias")
     if not datos:
@@ -587,7 +590,9 @@ def _copias(ctx: Contexto) -> list[dict[str, Any]]:
     elif prueba and ctx.ahora - prueba["ts"] > 40 * 86400:
         avisos.append(_aviso("copias:prueba", "aviso", "copias",
                              f"Hace {duracion(ctx.ahora - prueba['ts'])} que no se prueba a restaurar",
-                             detalle="Una copia que no se ha probado a restaurar no es de fiar.", huella=str(prueba["ts"])))
+                             detalle=SIN_PROBAR, huella=str(prueba["ts"])))
+    elif not prueba and ultima and not datos.get("en_marcha"):
+        avisos.append(_aviso("copias:prueba", "aviso", "copias", "Nunca se ha probado a restaurar una copia", detalle=SIN_PROBAR, huella="nunca"))
     return avisos
 
 
@@ -699,12 +704,15 @@ def _compose(ctx: Contexto) -> list[dict[str, Any]]:
             carpetas.setdefault(c["proyecto"], c["carpeta"])
     for proyecto, carpeta in carpetas.items():
         info = ((ctx.datos("compose") or {}).get("proyectos") or {}).get(proyecto) or {}
-        desfasados, sin_dueno = info.get("desfasados") or [], perdidos.get(proyecto) or []
-        if not desfasados and not sin_dueno:
+        desfasados, faltan, sin_dueno = info.get("desfasados") or [], info.get("faltan") or [], perdidos.get(proyecto) or []
+        if not desfasados and not faltan and not sin_dueno:
             continue
         app = next((a for a in ctx.apps if a.get("docker") == proyecto), None)
         nombre = app["nombre"] if app else proyecto
         detalle = []
+        if faltan:
+            detalle.append(f"{lista_y(faltan)} {'está' if len(faltan) == 1 else 'están'} en el docker-compose.yml y no "
+                           f"{'tiene contenedor' if len(faltan) == 1 else 'tienen contenedor'}: se ha borrado o no se ha llegado a crear")
         if desfasados:
             detalle.append(f"El docker-compose.yml ha cambiado y {lista_y(desfasados)} "
                            f"{'sigue' if len(desfasados) == 1 else 'siguen'} con la configuración "
@@ -717,10 +725,11 @@ def _compose(ctx: Contexto) -> list[dict[str, Any]]:
                         f"Esta orden {lo} quita y {lo} crea de nuevo; los volúmenes no se tocan"]
         orden = f"cd {carpeta} && " + (f"docker rm -f {' '.join(sin_dueno)} && " if sin_dueno else "") + "docker compose up -d"
         avisos.append(_aviso(
-            f"compose:{proyecto}", "aviso", "despliegue",
-            f"{nombre}: cambios del compose sin aplicar" if desfasados
+            f"compose:{proyecto}", "critico" if faltan else "aviso", "despliegue",
+            f"{nombre}: {'falta' if len(faltan) == 1 else 'faltan'} {lista_y(faltan)}" if faltan
+            else f"{nombre}: cambios del compose sin aplicar" if desfasados
             else f"{nombre}: Compose ha perdido {n(len(sin_dueno), 'contenedor', 'contenedores')}",
-            app=app["id"] if app else None, detalle=_frases(detalle), huella=",".join(desfasados + sin_dueno),
+            app=app["id"] if app else None, detalle=_frases(detalle), huella=",".join(faltan + desfasados + sin_dueno),
             acciones=[{"tipo": "copiar", "texto": orden, "etiqueta": "Copiar orden"}]))
     return avisos
 

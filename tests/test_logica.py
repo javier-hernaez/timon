@@ -484,6 +484,20 @@ class Atencion(unittest.TestCase):
         [aviso] = avisos(["fotos-db-1"], bien)
         self.assertEqual(aviso["acciones"][0]["texto"], "cd /proyectos/fotos && docker compose up -d")
 
+    def test_avisa_si_falta_un_servicio_del_compose(self) -> None:
+        def avisos(faltan: list[str], desfasados: list[str] = []) -> list[dict]:
+            return atencion.calcular(self.contexto(
+                docker={"contenedores": [contenedor("fotos-db-1", "fotos")]},
+                compose={"proyectos": {"fotos": {"carpeta": "/proyectos/fotos", "desfasados": desfasados, "faltan": faltan, "error": None}}}))
+
+        [aviso] = avisos(["worker"])
+        self.assertEqual((aviso["nivel"], aviso["titulo"]), ("critico", "Fotos: falta worker"))
+        self.assertIn("no tiene contenedor", aviso["detalle"])
+        self.assertEqual(aviso["acciones"][0]["texto"], "cd /proyectos/fotos && docker compose up -d")
+        [aviso] = avisos(["backup", "worker"], ["fotos-db-1"])
+        self.assertEqual(aviso["titulo"], "Fotos: faltan backup y worker")
+        self.assertIn("ha cambiado", aviso["detalle"])
+
     def test_codigo_viejo_y_copias(self) -> None:
         repo = {"nombre": "Fotos", "ruta": "/x", "rama": "main", "oid": "a", "delante": 0, "detras": 0, "stash": 0,
                 "sin_subir": False, "sin_remoto": False, "sin_publicar": 0, "worktrees": [], "ramas": [],
@@ -493,6 +507,7 @@ class Atencion(unittest.TestCase):
         avisos = {a["id"]: a for a in atencion.calcular(ctx)}
         self.assertEqual(avisos["repo:Fotos:cambios"]["nivel"], "aviso")
         self.assertEqual(avisos["copias:vieja"]["nivel"], "critico")
+        self.assertEqual(avisos["copias:prueba"]["titulo"], "Nunca se ha probado a restaurar una copia")
         self.assertEqual(atencion.frase(list(avisos.values()), ctx.apps)["titular"], "La última copia es de hace 2\u00a0días")
 
         def worktrees(*lista: dict) -> list[str]:

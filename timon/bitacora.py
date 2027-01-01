@@ -351,16 +351,24 @@ def _comparar_publicos(antes: dict[str, Any], ahora: dict[str, Any], r: Resoluto
 
 
 def _compose(datos: dict[str, Any]) -> dict[str, Any]:
-    return {p: sorted(info["desfasados"]) for p, info in datos["proyectos"].items()}
+    return {p: sorted(info["desfasados"]) + [f"falta {s}" for s in info.get("faltan") or []] for p, info in datos["proyectos"].items()}
 
 
 def _comparar_compose(antes: dict[str, Any], ahora: dict[str, Any], r: Resolutores) -> list[Evento]:
     app_de = r["proyecto"]
     eventos = []
-    for proyecto, desfasados in ahora.items():
-        previo = antes.get(proyecto)
-        if previo is None:
+    for proyecto, actual in ahora.items():
+        if (anterior := antes.get(proyecto)) is None:
             continue
+        for servicio in actual:
+            if servicio.startswith("falta ") and servicio not in anterior:
+                eventos.append({"nivel": "critico", "tipo": "despliegue", "app": app_de(proyecto),
+                                "texto": f"{proyecto}: {servicio}, que está en el docker-compose.yml"})
+        for servicio in anterior:
+            if servicio.startswith("falta ") and servicio not in actual:
+                eventos.append({"nivel": "ok", "tipo": "despliegue", "app": app_de(proyecto),
+                                "texto": f"{proyecto}: ya no {servicio}"})
+        desfasados, previo = ([s for s in x if not s.startswith("falta ")] for x in (actual, anterior))
         if desfasados and not previo:
             eventos.append({"nivel": "aviso", "tipo": "despliegue", "app": app_de(proyecto),
                             "texto": f"{proyecto}: el docker-compose.yml ha cambiado y falta aplicarlo"})
