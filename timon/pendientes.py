@@ -3,7 +3,7 @@
 Escritura rápida: «Subir la tienda a GitHub #tienda !alta mañana» crea la tarea
 «Subir la tienda a GitHub» en la app Tienda, prioridad alta, para mañana.
 Fechas que entiende: hoy, mañana, pasado mañana, el lunes…domingo, 15/12,
-15/12/2027, en 3 días, en 2 semanas, la semana que viene.
+15/12/2027, 2027-12-15, en 3 días, en 2 semanas, la semana que viene, Viernes Santo.
 """
 
 from __future__ import annotations
@@ -11,40 +11,72 @@ from __future__ import annotations
 import re
 import time
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from .almacen import Almacen
 from .util import sin_tildes
 
 _DIAS = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
-_PATRONES: list[tuple[str, Any]] = [
+# Días que llevan el nombre de otro, contados desde el Domingo de Resurrección.
+_SEMANA_SANTA = {"martes de carnaval": -47, "miercoles de ceniza": -46, "domingo de ramos": -7, "jueves santo": -3,
+                 "viernes santo": -2, "sabado santo": -1, "domingo de resurreccion": 0, "domingo de pascua": 0,
+                 "lunes de pascua": 1}
+# «3/4 de madera» o «1/2 kilo» son cantidades y «24/7» es siempre, salvo que delante ponga «el» o «para».
+_CANTIDAD = re.compile(r"\s*(?:de|del|partes?|litros?|l|kilos?|kg|horas?|h|tazas?|pulgadas?|cucharad(?:as?|itas?))\b")
+
+
+def _pascua(anio: int) -> date:
+    """Domingo de Resurrección (algoritmo gregoriano anónimo)."""
+    a, b, c = anio % 19, anio // 100, anio % 100
+    d = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    e = (32 + 2 * (b % 4) + 2 * (c // 4) - d - c % 4) % 7
+    f = d + e - 7 * ((a + 11 * d + 22 * e) // 451) + 114
+    return date(anio, f // 31, f % 31 + 1)
+
+
+def _semana_santa(hoy: date, m: re.Match[str]) -> date:
+    dias = (_pascua(anio) + timedelta(days=_SEMANA_SANTA[m.group(1)]) for anio in (hoy.year, hoy.year + 1))
+    return next(d for d in dias if d >= hoy)
+
+
+def _fecha_numerica(hoy: date, m: re.Match[str]) -> date | None:
+    dia, mes = int(m.group("dia")), int(m.group("mes"))
+    if m.group("anio"):
+        anio = int(m.group("anio"))
+        return _fecha(anio + 2000 if anio < 100 else anio, mes, dia)
+    senalada = m.group("el") or re.search(r"\b(?:para|antes del?|hasta|el dia)\s*$", m.string[:m.start()])
+    if not senalada and ("-" in m.group() or (dia, mes) == (24, 7) or _CANTIDAD.match(m.string, m.end())):
+        return None
+    # La próxima vez que caiga: el 29 de febrero puede tardar ocho años.
+    return next((f for anio in range(hoy.year, hoy.year + 9) if (f := _fecha(anio, mes, dia)) and f >= hoy), None)
+
+
+def _fecha(anio: int, mes: int, dia: int) -> date | None:
+    try:
+        return date(anio, mes, dia)
+    except ValueError:
+        return None
+
+
+_PATRONES: list[tuple[str, Callable[[date, re.Match[str]], date | None]]] = [
+    (r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", lambda h, m: _fecha(int(m.group(1)), int(m.group(2)), int(m.group(3)))),
     (r"\bpasado manana\b", lambda h, m: h + timedelta(days=2)),
-    (r"\bmanana\b", lambda h, m: h + timedelta(days=1)),
+    # «por la mañana», «esta mañana» y «cada mañana» no son el día siguiente.
+    (r"(?<!\bla )(?<!\besta )(?<!\bcada )(?<!\buna )\bmanana\b", lambda h, m: h + timedelta(days=1)),
     (r"\bhoy\b", lambda h, m: h),
     (r"\b(?:la )?(?:semana que viene|proxima semana)\b", lambda h, m: h + timedelta(days=7 - h.weekday())),
     (r"\ben (\d{1,3}) dias?\b", lambda h, m: h + timedelta(days=int(m.group(1)))),
     (r"\ben (\d{1,2}) semanas?\b", lambda h, m: h + timedelta(weeks=int(m.group(1)))),
-    (r"\b(?:el )?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b",
+    (rf"\b(?:el )?({'|'.join(_SEMANA_SANTA)})\b", _semana_santa),
+    # «de lunes a viernes» no es un día, y en «llamar a Domingo» es una persona.
+    (r"(?<!\bde )(?<!\ba )\b(?:el )?(?:proximo )?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b(?! a )",
      lambda h, m: h + timedelta(days=(_DIAS.index(m.group(1)) - h.weekday() - 1) % 7 + 1)),
-    (r"\b(?:el )?(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", None),
+    (r"(?<![\d/.-])(?P<el>\bel )?\b(?P<dia>\d{1,2})(?P<sep>[/-])(?P<mes>\d{1,2})(?:(?P=sep)(?P<anio>\d{4}|\d{2}))?(?![\d/-])",
+     _fecha_numerica),
 ]
-
-
-def _fecha_numerica(hoy: date, m: re.Match[str]) -> date | None:
-    dia, mes = int(m.group(1)), int(m.group(2))
-    anio = int(m.group(3)) if m.group(3) else hoy.year
-    if anio < 100:
-        anio += 2000
-    try:
-        fecha = date(anio, mes, dia)
-    except ValueError:
-        return None
-    if not m.group(3) and fecha < hoy:
-        try:
-            fecha = date(anio + 1, mes, dia)
-        except ValueError:
-            return None
-    return fecha
+# Delante de la fecha: lo que se va con ella, y lo que quedaría colgando («la reunión del»), que la deja en su sitio.
+_SOBRA = re.compile(r"(?:\s(?:para|antes del?|este))?(?:\sel)?$")
+_COLGANDO = re.compile(r"\b(?:del?|las?|los|al?|por|desde|hasta|cada|entre|y|o|e|u|con|en)$")
 
 
 def _normalizar(texto: str) -> str:
@@ -88,20 +120,15 @@ def analizar(texto: str, apps: list[dict[str, Any]], hoy: date | None = None) ->
 
     # Fecha: la primera expresión que encaje.
     for patron, calculo in _PATRONES:
-        m = re.search(patron, normal)
-        if not m:
+        m, fecha = next(((m, f) for m in re.finditer(patron, normal) if (f := calculo(hoy, m))), (None, None))
+        if not m or not fecha:
             continue
-        fecha = _fecha_numerica(hoy, m) if calculo is None else calculo(hoy, m)
-        if fecha:
-            resultado["vence"] = fecha.isoformat()
-            inicio = m.start()
-            previo = normal[:inicio].rstrip()
-            for preposicion in (" para", " antes del", " antes de", " el"):
-                if previo.endswith(preposicion):
-                    inicio = len(previo) - len(preposicion)
-                    break
-            quitar(inicio, m.end())
-            break
+        resultado["vence"] = fecha.isoformat()
+        previo = _SOBRA.sub("", normal[:m.start()].rstrip())
+        # Un día con nombre propio es parte de la tarea: se apunta la fecha y se deja escrito.
+        if calculo is not _semana_santa and not _COLGANDO.search(previo):
+            quitar(len(previo), m.end())
+        break
 
     titulo = re.sub(r"\s+", " ", trabajo).strip(" ,.-")
     if titulo:

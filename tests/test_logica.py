@@ -20,7 +20,7 @@ from timon.almacen import ESQUEMA, Almacen
 from timon.equipo import Equipo
 from timon.fuentes import Fuente, git
 from timon.nucleo import Timon
-from timon.pendientes import Pendientes, analizar
+from timon.pendientes import Pendientes, _pascua, analizar
 from timon.seguridad import (
     MINIMO_CLAUDE,
     MINIMO_PANEL,
@@ -141,6 +141,41 @@ class EscrituraRapida(unittest.TestCase):
                 r = analizar(texto, APPS, self.hoy)
                 self.assertEqual(r["vence"], esperado)
                 self.assertEqual(r["titulo"], "X")
+
+    def test_lo_que_parece_una_fecha_y_no_lo_es(self) -> None:
+        for texto in ("Llamar por la mañana", "Regar cada mañana", "Comprar 3/4 de madera", "Echar 1/2 kilo de harina",
+                      "Soporte 24/7", "Cita a las 10-12", "Llamar a Domingo", "Abre de lunes a viernes", "Probar el 31/2",
+                      "Revisar 1/1/99999", "Revisar 10/12/123"):
+            with self.subTest(texto=texto):
+                r = analizar(texto, APPS, self.hoy)
+                self.assertEqual((r["titulo"], r["vence"]), (texto, None))
+
+    def test_la_fecha_buena_entre_las_que_no_lo_son(self) -> None:
+        casos = {"Llamar mañana por la mañana": ("Llamar por la mañana", "2026-12-04"),
+                 "Comprar 3/4 de madera para el 15/12": ("Comprar 3/4 de madera", "2026-12-15"),
+                 "Pagar antes del 3/4 de Ana": ("Pagar de Ana", "2027-04-03"),
+                 "Entregar 2027-02-03": ("Entregar", "2027-02-03"),
+                 "Entregar el 15-12": ("Entregar", "2026-12-15"),
+                 "Entregar 15-12-26": ("Entregar", "2026-12-15"),
+                 "Cumple de Ana el 29/2": ("Cumple de Ana", "2028-02-29"),
+                 # quitar la fecha dejaría la frase a medias
+                 "Preparar la reunión del lunes": ("Preparar la reunión del lunes", "2026-12-07"),
+                 "Sacar la basura los martes": ("Sacar la basura los martes", "2026-12-08"),
+                 "Terminar este viernes": ("Terminar", "2026-12-04")}
+        for texto, (titulo, vence) in casos.items():
+            with self.subTest(texto=texto):
+                r = analizar(texto, APPS, self.hoy)
+                self.assertEqual((r["titulo"], r["vence"]), (titulo, vence))
+
+    def test_dias_de_semana_santa(self) -> None:
+        casos = {"Billetes para Viernes Santo": "2027-03-26", "Palma el Domingo de Ramos": "2027-03-21",
+                 "Mona el lunes de Pascua": "2027-03-29", "Disfraz martes de carnaval": "2027-02-09"}
+        for texto, vence in casos.items():
+            with self.subTest(texto=texto):
+                r = analizar(texto, APPS, self.hoy)
+                self.assertEqual((r["titulo"], r["vence"]), (texto, vence))
+        self.assertEqual([_pascua(a).isoformat() for a in (2024, 2025, 2026, 2027, 2038)],
+                         ["2024-03-31", "2025-04-20", "2026-04-05", "2027-03-28", "2038-04-25"])
 
     def test_etiqueta_por_prefijo_y_desconocida(self) -> None:
         self.assertEqual(analizar("probar #panel", APPS, self.hoy)["app"], "panel-casa")

@@ -1,5 +1,13 @@
 # Cambios
 
+## Sin publicar
+
+- Si un servicio que está en el docker-compose.yml no tiene contenedor, se dice en Pendientes con la orden para volver a
+  crearlo. Antes solo se miraban los contenedores que había: al que faltaba no lo echaba en falta nadie.
+- Avisa si nunca se ha probado a restaurar una copia, no solo si hace mucho.
+- Escritura rápida: «por la mañana» no es mañana, «3/4 de madera» no es el 3 de abril y «24/7» no es una fecha. Entiende
+  2027-12-15, el 29 de febrero y los días de Semana Santa, y «la reunión del lunes» no se queda en «la reunión del».
+
 ## 2.5.0 (29-12-2026)
 
 - Con `clave_propia = true`, además de la contraseña de Centinela vale una de Timón. Cambiar cualquiera de las dos cierra
