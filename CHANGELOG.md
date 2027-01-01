@@ -1,6 +1,6 @@
 # Cambios
 
-## Sin publicar
+## 2.5.1 (01-01-2027)
 
 - Si un servicio que está en el docker-compose.yml no tiene contenedor, se dice en Pendientes con la orden para volver a
   crearlo. Antes solo se miraban los contenedores que había: al que faltaba no lo echaba en falta nadie.
