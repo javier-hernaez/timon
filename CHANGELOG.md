@@ -1,5 +1,13 @@
 # Cambios
 
+## 2.5.2 (02-01-2027)
+
+- Encargos a Claude: seguir con un mensaje que empiece por un guion (una lista, por ejemplo) ya no falla. El mensaje va
+  por la entrada y tampoco se ve en la lista de procesos.
+- Tras un apagón, un encargo a medias no se confunde con otro programa que lleve ahora su número: ni se queda
+  «trabajando» ni, al pararlo, se para lo que no es.
+- Un número raro en la dirección (`/api/bitacora?limite=abc`) usa el de serie en vez de dar un fallo del servidor.
+
 ## 2.5.1 (01-01-2027)
 
 - Si un servicio que está en el docker-compose.yml no tiene contenedor, se dice en Pendientes con la orden para volver a
