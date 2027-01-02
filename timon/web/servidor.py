@@ -204,7 +204,7 @@ class Manejador(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             ultimo = peticion.cabeceras.get("Last-Event-ID")
-            desde = int(ultimo) if ultimo and ultimo.isdigit() else self.api.timon.estado.secuencia
+            desde = int(ultimo) if ultimo and re.fullmatch(r"[0-9]{1,18}", ultimo) else self.api.timon.estado.secuencia
             self.wfile.write(f"retry: 3000\nevent: hola\ndata: {json.dumps({'version': self.api.timon.estado.version})}\n\n".encode())
             self.wfile.flush()
             inicio = time.time()

@@ -30,10 +30,7 @@ class Maquina(Base):
     @staticmethod
     def _periodo(peticion: Peticion) -> tuple[int, int]:
         """Horas pedidas y segundos por punto para que la gráfica no pase de unos cientos."""
-        try:
-            horas = min(max(int(peticion.consulta.get("horas", "24")), 1), 24 * 7)
-        except ValueError:
-            horas = 24
+        horas = peticion.numero("horas", 24, 1, 24 * 7)
         return horas, 300 if horas <= 24 else 1800
 
     def consumo(self, peticion: Peticion) -> Respuesta:
@@ -82,10 +79,7 @@ class Maquina(Base):
 
     # ---------------------------------------------------- docker y systemd
     def _lineas(self, peticion: Peticion) -> int:
-        try:
-            return min(max(int(peticion.consulta.get("lineas", "300")), 10), 2000)
-        except ValueError:
-            return 300
+        return peticion.numero("lineas", 300, 10, 2000)
 
     def registros_contenedor(self, peticion: Peticion) -> Respuesta:
         nombre = peticion.parametros["nombre"]

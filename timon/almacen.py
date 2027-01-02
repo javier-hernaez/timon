@@ -154,6 +154,10 @@ ESQUEMA = [
     """
     ALTER TABLE sesiones ADD COLUMN equipo TEXT NOT NULL DEFAULT '';
     """,
+    # 8: cuándo arrancó el proceso de cada encargo. Tras un apagón, su número puede ser ya el de otro programa
+    """
+    ALTER TABLE encargos ADD COLUMN arranque TEXT;
+    """,
 ]
 
 DIAS_BITACORA = 120

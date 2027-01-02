@@ -63,17 +63,14 @@ class Claude(Base):
             self.timon.almacen.ejecutar("UPDATE sesiones SET claude_hasta = 0 WHERE huella = ?", (huella(token),))
         return Respuesta({"ok": True})
 
-    def _id_encargo(self, peticion: Peticion) -> int:
-        return int(peticion.parametros["id"])
-
     def encargo(self, peticion: Peticion) -> Respuesta:
-        ident = self._id_encargo(peticion)
-        desde = peticion.consulta.get("desde", "")
-        encargo = self.timon.claude.obtener(ident, pasos=not desde.isdigit())
+        ident = peticion.ident
+        desde = peticion.numero("desde", -1)
+        encargo = self.timon.claude.obtener(ident, pasos=desde < 0)
         if not encargo:
             raise ErrorHTTP(404, "Ese encargo no existe.")
-        if desde.isdigit():
-            encargo["pasos"] = self.timon.claude.pasos(ident, int(desde))
+        if desde >= 0:
+            encargo["pasos"] = self.timon.claude.pasos(ident, desde)
             encargo["parcial"] = True
         return Respuesta(encargo)
 
@@ -97,7 +94,7 @@ class Claude(Base):
         if denegado:
             return denegado
         try:
-            return Respuesta(self.timon.claude.seguir(self._id_encargo(peticion),
+            return Respuesta(self.timon.claude.seguir(peticion.ident,
                                                      {"texto": cuerpo.get("texto"), "modo": cuerpo.get("modo")},
                                                      self._origen(peticion)))
         except ErrorEncargo as error:
@@ -105,6 +102,6 @@ class Claude(Base):
 
     def cancelar_encargo(self, peticion: Peticion) -> Respuesta:
         try:
-            return Respuesta(self.timon.claude.cancelar(self._id_encargo(peticion)))
+            return Respuesta(self.timon.claude.cancelar(peticion.ident))
         except ErrorEncargo as error:
             raise ErrorHTTP(404, str(error)) from error

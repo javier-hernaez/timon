@@ -25,6 +25,7 @@ import queue
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -172,7 +173,7 @@ class Claude:
         self._cerrojo = threading.Lock()
         self._parar = threading.Event()
         self._hilo: threading.Thread | None = None
-        self._retomar: list[tuple[int, int]] = []
+        self._retomar: list[tuple[int, int, str | None]] = []
 
     # ------------------------------------------------------------ disponibilidad
     @property
@@ -198,9 +199,9 @@ class Claude:
         self.carpeta_salidas.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Lo que estaba trabajando cuando Timón se paró: si el proceso sigue vivo, se retoma.
         for fila in self.almacen.consulta("SELECT * FROM encargos WHERE estado = 'trabajando'"):
-            if fila["pid"] and _vivo(fila["pid"]):
+            if fila["pid"] and _vivo(fila["pid"], fila["arranque"]):
                 log.info("retomo el encargo %s (pid %s)", fila["id"], fila["pid"])
-                self._retomar.append((fila["id"], fila["pid"]))
+                self._retomar.append((fila["id"], fila["pid"], fila["arranque"]))
             else:
                 self._leer_salida(fila["id"])
                 self._cerrar(fila["id"], "interrumpido", "El trabajo se cortó (Timón o el equipo se reiniciaron). "
@@ -219,9 +220,9 @@ class Claude:
         return self._hilo is not None and not self._hilo.is_alive() and not self._parar.is_set()
 
     def _bucle(self) -> None:
-        for ident, pid in self._retomar:  # primero lo que ya estaba en marcha: nunca dos a la vez
+        for ident, pid, arranque in self._retomar:  # primero lo que ya estaba en marcha: nunca dos a la vez
             try:
-                self._seguir_proceso(ident, pid, None)
+                self._seguir_proceso(ident, pid, arranque, None)
             except Exception:
                 log.exception("retomando el encargo %s", ident)
         self._retomar.clear()
@@ -258,9 +259,8 @@ class Claude:
         if encargo and pasos:
             encargo["pasos"] = self.pasos(ident)
         if encargo:
-            encargo.pop("pid", None)
-            encargo.pop("leido", None)
-            encargo.pop("pendiente", None)
+            for interno in ("pid", "arranque", "leido", "pendiente"):
+                encargo.pop(interno, None)
         return encargo
 
     def pasos(self, ident: int, desde: int = 0) -> list[dict[str, Any]]:
@@ -340,8 +340,7 @@ class Claude:
             self._cerrar(ident, "cancelado", "Cancelado antes de empezar.")
         elif encargo["estado"] == "trabajando" and encargo["pid"]:
             self._paso(ident, "aviso", "Parando a Claude…")
-            _senal(encargo["pid"], signal.SIGINT)
-            threading.Timer(15, lambda: _senal(encargo["pid"], signal.SIGTERM)).start()
+            _interrumpir(encargo["pid"], encargo["arranque"])
             self.almacen.ejecutar("UPDATE encargos SET cancelado = 1 WHERE id = ?", (ident,))
         return self.obtener(ident)  # type: ignore[return-value]
 
@@ -351,8 +350,8 @@ class Claude:
             raise ErrorEncargo(f"Ya hay {MAX_EN_COLA} encargos esperando; deja que Claude avance un poco.")
 
     # ---------------------------------------------------------------- trabajo
-    def _orden(self, encargo: dict[str, Any], mensaje: str, modo: str) -> list[str]:
-        orden = [self.orden or "claude", "-p", mensaje, "--output-format", "stream-json", "--verbose",
+    def _orden(self, encargo: dict[str, Any], modo: str) -> list[str]:
+        orden = [self.orden or "claude", "-p", "--output-format", "stream-json", "--verbose",
                  "--permission-mode", MODOS[modo],
                  "--append-system-prompt", SISTEMA.format(modo=TEXTO_MODO[modo])]
         if encargo.get("sesion"):
@@ -368,35 +367,39 @@ class Claude:
     def _trabajar(self, encargo: dict[str, Any]) -> None:
         ident = encargo["id"]
         pendiente = json.loads(self.almacen.uno("SELECT pendiente FROM encargos WHERE id = ?", (ident,))["pendiente"] or "{}")
-        orden = self._orden(encargo, pendiente.get("mensaje") or "Sigue.", pendiente.get("modo") or encargo["modo"])
+        orden = self._orden(encargo, pendiente.get("modo") or encargo["modo"])
         # Fuera de timon.service, para que un reinicio de Timón no corte el trabajo.
         if self.config.claude_aparte and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
             orden = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                      f"--unit=timon-claude-{ident}-{int(time.time())}", "--"] + orden
         salida = self._fichero(ident)
-        with open(salida, "ab") as fichero:
+        with open(salida, "ab") as fichero, tempfile.TemporaryFile() as mensaje:
+            # El mensaje va por la entrada y no en la orden: uno que empiece por un guion se tomaría por una opción.
+            mensaje.write((pendiente.get("mensaje") or "Sigue.").encode("utf-8", "replace"))
+            mensaje.seek(0)
             inicio = fichero.tell()
-            proceso = subprocess.Popen(orden, cwd=str(self.config.claude_carpeta or Path.home()), stdin=subprocess.DEVNULL,
+            proceso = subprocess.Popen(orden, cwd=str(self.config.claude_carpeta or Path.home()), stdin=mensaje,
                                        stdout=fichero, stderr=subprocess.STDOUT, start_new_session=True)
+        arranque = _arranque(proceso.pid)
         self.almacen.ejecutar(
-            "UPDATE encargos SET estado = 'trabajando', pid = ?, leido = ?, cancelado = 0, empezado = ?, actualizado = ? WHERE id = ?",
-            (proceso.pid, inicio, int(time.time()), int(time.time()), ident))
+            "UPDATE encargos SET estado = 'trabajando', pid = ?, arranque = ?, leido = ?, cancelado = 0, empezado = ?, "
+            "actualizado = ? WHERE id = ?",
+            (proceso.pid, arranque, inicio, int(time.time()), int(time.time()), ident))
         self._avisar(ident)
-        self._seguir_proceso(ident, proceso.pid, proceso)
+        self._seguir_proceso(ident, proceso.pid, arranque, proceso)
 
-    def _seguir_proceso(self, ident: int, pid: int, proceso: subprocess.Popen[bytes] | None) -> None:
+    def _seguir_proceso(self, ident: int, pid: int, arranque: str | None, proceso: subprocess.Popen[bytes] | None) -> None:
         traductor = Traductor()
         limite = time.time() + self.config.claude_minutos * 60
         avisado = False
         while True:
-            terminado = proceso.poll() is not None if proceso else not _vivo(pid)
+            terminado = proceso.poll() is not None if proceso else not _vivo(pid, arranque)
             self._leer_salida(ident, traductor)
             if terminado:
                 break
             if time.time() > limite and not avisado:
                 self._paso(ident, "aviso", f"Lleva más de {self.config.claude_minutos} minutos: lo paro.")
-                _senal(pid, signal.SIGINT)
-                threading.Timer(15, lambda: _senal(pid, signal.SIGTERM)).start()
+                _interrumpir(pid, arranque)
                 avisado = True
             time.sleep(0.4)
         codigo = proceso.wait() if proceso else None
@@ -453,7 +456,7 @@ class Claude:
         coste = (fila["coste"] or 0) + float(final.get("total_cost_usd") or 0)
         duracion = (fila["duracion"] or 0) + (int(time.time()) - fila["empezado"] if fila["empezado"] else 0)
         self.almacen.ejecutar(
-            "UPDATE encargos SET estado = ?, resumen = ?, coste = ?, duracion = ?, pid = NULL, empezado = NULL, "
+            "UPDATE encargos SET estado = ?, resumen = ?, coste = ?, duracion = ?, pid = NULL, arranque = NULL, empezado = NULL, "
             "pendiente = NULL, actualizado = ? WHERE id = ?",
             (estado, _recortar(resumen, 20000), coste, duracion, int(time.time()), ident))
         if estado != "hecho" or not final:
@@ -483,18 +486,42 @@ class Claude:
             self.emitir("claude", {**fila, "ultimo_paso": ultimo["n"] if ultimo else 0, "resumen": self.resumen()})
 
 
-def _vivo(pid: int) -> bool:
+def _arranque(pid: int) -> str | None:
+    """En qué encendido del equipo y en qué momento empezó ese proceso. Con su número no basta: se reutilizan."""
+    try:
+        encendido = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        # El nombre del programa va entre paréntesis y puede llevar cualquier cosa.
+        return f"{encendido}:{Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[-1].split()[19].decode('ascii')}"
+    except (OSError, IndexError):
+        return None
+
+
+def _vivo(pid: int, arranque: str | None = None) -> bool:
+    """Si sigue en marcha ese mismo proceso. Sin `arranque` (encargos de antes de apuntarlo) solo se mira el número."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return arranque is None or _arranque(pid) == arranque
+    if arranque is not None and _arranque(pid) != arranque:
+        return False
     try:  # un proceso zombi ya ha terminado
-        with open(f"/proc/{pid}/stat", encoding="ascii") as stat:
-            return stat.read().rsplit(")", 1)[-1].split()[0] != "Z"
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            return stat.read().rsplit(b")", 1)[-1].split()[0] != b"Z"
     except OSError:
         return True
+
+
+def _interrumpir(pid: int, arranque: str | None) -> None:
+    """Primero por las buenas y, si a los 15 segundos sigue, sin preguntar."""
+    def senal(cual: int) -> None:
+        # Si él ya no está pueden quedar sus hijos, y mientras queden nadie más puede llevar ese número.
+        if arranque is None or _arranque(pid) in (arranque, None):
+            _senal(pid, cual)
+
+    senal(signal.SIGINT)
+    threading.Timer(15, senal, (signal.SIGTERM,)).start()
 
 
 def _senal(pid: int, senal: int) -> None:

@@ -31,6 +31,9 @@ CABECERAS_SEGURIDAD = {
 }
 
 
+MAX_ENTERO = 2**63 - 1  # lo que admite SQLite
+
+
 class ErrorHTTP(Exception):
     def __init__(self, estado: int, mensaje: str, **datos: Any) -> None:
         super().__init__(mensaje)
@@ -49,6 +52,20 @@ class Peticion:
         self.cabeceras = manejador.headers
         self.parametros: dict[str, str] = {}
         self._cuerpo: Any = None
+
+    def numero(self, nombre: str, de_serie: int, minimo: int = 0, maximo: int = MAX_ENTERO) -> int:
+        """Un número de la dirección. Si falta o no lo es, el de serie; y nunca fuera de los límites."""
+        texto = self.consulta.get(nombre, "")
+        # int() también acepta otros alfabetos, signos y guiones bajos, y se niega con los larguísimos.
+        return min(max(int(texto), minimo), maximo) if re.fullmatch(r"[0-9]{1,30}", texto) else de_serie
+
+    @property
+    def ident(self) -> int:
+        """El {id} de la ruta cuando es un número. Uno que no cabe en la base de datos no puede existir."""
+        texto = self.parametros["id"]
+        if len(texto) > 18:
+            raise ErrorHTTP(404, "Eso no existe.")
+        return int(texto)
 
     @property
     def cookies(self) -> dict[str, str]:

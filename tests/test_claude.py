@@ -6,18 +6,21 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
 import tempfile
 import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 FALSO = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, sys, time
     with open(os.environ["CLAUDE_FALSO_REGISTRO"], "a") as f:
-        f.write(json.dumps(sys.argv[1:]) + "\\n")
-    mensaje = sys.argv[sys.argv.index("-p") + 1]
+        # El de verdad lee el mensaje de la entrada, y no admite uno que empiece por un guion en la orden.
+        mensaje = sys.stdin.read()
+        f.write(json.dumps({"orden": sys.argv[1:], "mensaje": mensaje}) + "\\n")
     def decir(d):
         print(json.dumps(d), flush=True)
     decir({"type": "system", "subtype": "init", "session_id": "sesion-1"})
@@ -72,7 +75,7 @@ class Encargos(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"el encargo sigue en {self.claude.obtener(ident)['estado']}")
 
-    def llamadas(self) -> list[list[str]]:
+    def llamadas(self) -> list[dict]:
         return [json.loads(linea) for linea in self.registro.read_text().splitlines()]
 
     def test_encargo_completo_y_seguir(self) -> None:
@@ -90,17 +93,18 @@ class Encargos(unittest.TestCase):
         herramienta = next(p for p in hecho["pasos"] if p["tipo"] == "herramienta")
         self.assertEqual(herramienta["texto"], "Lista los contenedores")
         self.assertEqual(herramienta["detalle"]["detalle"], "docker ps")
-        primera = self.llamadas()[0]
-        mensaje = primera[primera.index("-p") + 1]
+        primera, mensaje = self.llamadas()[0]["orden"], self.llamadas()[0]["mensaje"]
         self.assertIn("Carrete está parado", mensaje)
         self.assertIn("no toques la base de datos", mensaje)
         self.assertEqual(primera[primera.index("--permission-mode") + 1], "auto")
         self.assertIn("--name", primera)
+        self.assertNotIn("no toques la base de datos", " ".join(primera))
 
-        self.claude.seguir(encargo["id"], {"texto": "ahora explícalo", "modo": "mirar"})
+        self.claude.seguir(encargo["id"], {"texto": "- ahora explícalo", "modo": "mirar"})
         segundo = self.esperar(encargo["id"])
         self.assertEqual(segundo["estado"], "hecho")
-        llamada = self.llamadas()[1]
+        self.assertEqual(self.llamadas()[1]["mensaje"], "- ahora explícalo")
+        llamada = self.llamadas()[1]["orden"]
         self.assertEqual(llamada[llamada.index("--resume") + 1], "sesion-1")
         self.assertEqual(llamada[llamada.index("--permission-mode") + 1], "plan")
         self.assertAlmostEqual(segundo["coste"], 0.5)
@@ -108,8 +112,6 @@ class Encargos(unittest.TestCase):
         self.assertTrue(any(t == "bitacora" for t, _ in self.eventos))
 
     def test_la_cola_sigue_aunque_falle_la_base_de_datos(self) -> None:
-        from unittest import mock
-
         obtener, cerrar = self.claude.obtener, self.claude._cerrar
         fallos = {"obtener": 1, "cerrar": 1}
 
@@ -155,6 +157,32 @@ class Encargos(unittest.TestCase):
         self.claude.cancelar(encargo["id"])
         hecho = self.esperar(encargo["id"], segundos=20)
         self.assertEqual(hecho["estado"], "cancelado")
+
+    def test_tras_un_apagon_no_se_confunde_con_otro_programa(self) -> None:
+        """El número del proceso de un encargo lo lleva ahora otro: ni se retoma ni se para."""
+        from timon import claude
+
+        encargo = self.claude.encargar({"texto": "esto tarda"})
+        self.esperar(encargo["id"], ("trabajando",))
+        fila = self.almacen.uno("SELECT pid, arranque FROM encargos WHERE id = ?", (encargo["id"],))
+        self.assertTrue(claude._vivo(fila["pid"], fila["arranque"]))
+        self.assertNotIn("arranque", self.claude.obtener(encargo["id"]))
+        self.claude.cancelar(encargo["id"])
+        self.assertEqual(self.esperar(encargo["id"], segundos=20)["estado"], "cancelado")
+
+        otro = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(lambda: (otro.kill(), otro.wait()))
+        antes = claude._arranque(otro.pid).replace(":", ":1")
+        self.almacen.ejecutar("UPDATE encargos SET estado = 'trabajando', pid = ?, arranque = ? WHERE id = ?",
+                              (otro.pid, antes, encargo["id"]))
+        with mock.patch.object(claude, "_senal") as senal, mock.patch.object(claude.threading, "Timer"):
+            self.claude.cancelar(encargo["id"])
+            senal.assert_not_called()
+        nuevo = claude.Claude(self.claude.config, self.almacen, lambda *_: None)
+        nuevo.iniciar()
+        self.addCleanup(nuevo.parar)
+        self.assertEqual(self.claude.obtener(encargo["id"])["estado"], "interrumpido")
+        self.assertIsNone(otro.poll())
 
     def test_validaciones(self) -> None:
         from timon.claude import ErrorEncargo

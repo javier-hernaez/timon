@@ -30,7 +30,7 @@ class Avisos(Base):
 
     def cambiar_pendiente(self, peticion: Peticion) -> Respuesta:
         try:
-            tarea = self.timon.pendientes.cambiar(int(peticion.parametros["id"]), peticion.json())
+            tarea = self.timon.pendientes.cambiar(peticion.ident, peticion.json())
         except ErrorValidacion as error:
             raise ErrorHTTP(400, str(error)) from error
         if not tarea:
@@ -39,7 +39,7 @@ class Avisos(Base):
         return Respuesta(tarea)
 
     def borrar_pendiente(self, peticion: Peticion) -> Respuesta:
-        if not self.timon.pendientes.borrar(int(peticion.parametros["id"])):
+        if not self.timon.pendientes.borrar(peticion.ident):
             raise ErrorHTTP(404, "Ese pendiente ya no existe.")
         self.timon.recomponer()
         return Respuesta(None, 204)
@@ -74,7 +74,7 @@ class Avisos(Base):
 
     def bitacora(self, peticion: Peticion) -> Respuesta:
         c = peticion.consulta
-        antes = int(c["antes"]) if c.get("antes", "").isdigit() else None
+        antes = peticion.numero("antes", 0) or None
         nivel = c.get("nivel") if c.get("nivel") in ("ok", "info", "aviso", "critico") else None
         return Respuesta({"eventos": self.timon.almacen.bitacora(antes=antes, app=c.get("app") or None, nivel=nivel,
-                                                                 limite=int(c.get("limite", "60") or 60))})
+                                                                 limite=peticion.numero("limite", 60))})

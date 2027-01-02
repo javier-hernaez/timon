@@ -245,6 +245,18 @@ class Web(unittest.TestCase):
         self.assertEqual(estado, 200)
         return json.loads(cuerpo)["resumen"]
 
+    def test_un_numero_raro_en_la_direccion_no_es_un_fallo(self) -> None:
+        cookie = self.entrar()
+        for raro in ("abc", "-1", "0", "%C2%B2", "%D9%A3", "1_0", "9" * 25, "9" * 5000, ""):
+            for ruta in ("/api/bitacora?limite=", "/api/bitacora?antes=", "/api/metricas?horas=", "/api/consumo?horas="):
+                with self.subTest(ruta + raro[:12]):
+                    self.assertEqual(self.pedir("GET", ruta + raro, cookie=cookie)[0], 200)
+        for ruta in ("/api/claude/", "/api/pendientes/"):
+            metodo = "GET" if "claude" in ruta else "DELETE"
+            for ident in ("9" * 18, "9" * 25, "9" * 5000):
+                with self.subTest(ruta + ident[:12]):
+                    self.assertEqual(self.pedir(metodo, ruta + ident, cookie=cookie)[0], 404)
+
     def test_claude_pide_su_propia_clave_y_solo_desde_casa(self) -> None:
         cookie = self.entrar()
         resumen = self.resumen_claude(cookie)
